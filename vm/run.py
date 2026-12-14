@@ -8,6 +8,7 @@ import re
 import signal
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -75,7 +76,7 @@ def command(host_model):
         "-device",
         "virtio-net-pci,netdev=lan,romfile=",
         "-chardev",
-        "socket,path=shutdown.sock,server=on,wait=off,id=power",
+        "pipe,path=shutdown,id=power",
         "-device",
         "virtio-serial-pci",
         "-device",
@@ -117,11 +118,10 @@ def shutdown(vm):
     print("Closing the virtual machine. Waiting for Linux to sync the disk…")
     try:
         try:
-            with socket.socket(socket.AF_UNIX) as channel:
-                channel.settimeout(3)
-                channel.connect(str(VM / "shutdown.sock"))
-                channel.sendall(b"poweroff\n")
-                vm.wait(timeout=15)
+            fd = os.open(VM / "shutdown.in", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "wb") as channel:
+                channel.write(b"poweroff\n")
+            vm.wait(timeout=20)
         except (OSError, subprocess.TimeoutExpired):
             vm.stdin.write(b"sendkey ctrl-alt-delete\n")
             vm.stdin.flush()
@@ -162,6 +162,13 @@ def launch(no_browser, host_model):
     with viewer.ThreadingHTTPServer((viewer.HOST, 8790), viewer.Viewer) as server:
         server.rfb_port = 5905
         server.stage = "Starting the Linux kernel…"
+        # Private named pipes never listen on a network port.
+        for side in ("shutdown.in", "shutdown.out"):
+            pipe = VM / side
+            if not pipe.exists():
+                os.mkfifo(pipe, 0o600)
+            if not stat.S_ISFIFO(pipe.lstat().st_mode):
+                raise SystemExit(f"Unexpected file at {pipe}")
         LOG.write_text("")
         with subprocess.Popen(
             command(host_model),
