@@ -1,5 +1,9 @@
 ::sysinit:/usr/local/sbin/ai-boot
 ::respawn:/usr/local/sbin/ai-session
 ::ctrlaltdel:/sbin/poweroff
+# Close guest applications with open writable files before remounting the root disk.
+::shutdown:/usr/sbin/killall5 -15
+::shutdown:/bin/sleep 2
+::shutdown:/usr/sbin/killall5 -9
 ::shutdown:/bin/sync
 ::shutdown:/bin/umount -a -r
