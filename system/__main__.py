@@ -1,0 +1,120 @@
+"""Serve a workspace only on loopback. Remote clients use SSH, never a public bind."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+from urllib.parse import urlsplit
+
+from . import __version__
+from .engine import Engine, checked
+
+WEB = Path(__file__).resolve().parents[1] / "web"
+STATIC = {
+    "/": "index.html",
+    "/app.js": "app.js",
+    "/style.css": "style.css",
+    "/icon.svg": "icon.svg",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, data, status=200, content_type="application/json"):
+        raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        )
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def handle_request(self):
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        if not re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", host) or (
+            origin and origin != "http://" + host
+        ):
+            return self.send({"error": "Only direct local requests are allowed."}, 403)
+        path = urlsplit(self.path).path
+        if self.command == "GET":
+            if path == "/api/health":
+                return self.send({"app": "ai-os", "version": __version__})
+            if path in STATIC:
+                f = WEB / STATIC[path]
+                return self.send(
+                    f.read_bytes(),
+                    200,
+                    {
+                        ".html": "text/html",
+                        ".js": "text/javascript",
+                        ".css": "text/css",
+                        ".svg": "image/svg+xml",
+                    }[f.suffix],
+                )
+        if self.headers.get("X-AIOS") != "workspace":
+            return self.send({"error": "Use the local AI OS interface."}, 403)
+        app = self.server.engine
+        if self.command == "GET":
+            if path == "/api/state":
+                return self.send(app.state())
+            if path.startswith("/api/messages/"):
+                return self.send(app.messages(path.rsplit("/", 1)[1]))
+            if path.startswith("/api/file/"):
+                fid = checked(path.rsplit("/", 1)[1])
+                return self.send(
+                    {"file": app.store.file(fid), "events": app.store.file_events(fid)}
+                )
+        elif path.startswith("/api/"):
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 1600000 or self.headers.get_content_type() != "application/json":
+                raise ValueError("Expected a small JSON request.")
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError("Expected a JSON object.")
+            return self.send(app.change(path[5:], body))
+        return self.send({"error": "Not found."}, 404)
+
+    def do_GET(self):
+        try:
+            self.handle_request()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except (UnicodeError, json.JSONDecodeError):
+            self.send({"error": "Invalid UTF-8 or JSON."}, 400)
+        except ValueError as error:
+            self.send({"error": str(error)}, 400)
+        except Exception:
+            self.send({"error": "Unable to complete the request."}, 500)
+
+    do_POST = do_GET
+
+
+def serve(port, home):
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.engine = Engine(home)
+    print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    os.umask(0o077)
+    serve(args.port, os.getenv("AIOS_HOME", str(WEB.parent / ".runtime" / "data")))

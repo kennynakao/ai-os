@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#f4f6f3" />
+    <title>AI OS · Workspace</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div id="layout">
+      <aside id="side">
+        <div class="wordmark">
+          <img src="/icon.svg" width="30" height="30" alt="" />AI OS <span class="version">0.1</span>
+        </div>
+        <button class="new" data-act="new">
+          <span data-icon="plus"></span>New chat<span class="keys">⌘ ⇧ O</span>
+        </button>
+        <nav id="nav"></nav>
+        <div class="minor">Recent chats</div>
+        <div id="recent" class="scroll"></div>
+        <div class="bottom">
+          <button data-act="tab" data-id="settings"><span data-icon="settings"></span>Settings</button>
+          <button class="device" data-act="tab" data-id="host">
+            <span class="devicon" data-icon="computer"></span>
+            <div><strong id="host">This device</strong><small id="runtime">Connecting…</small></div>
+            <span data-icon="chevron"></span>
+          </button>
+        </div>
+      </aside>
+      <div id="scrim" data-act="menu"></div>
+      <main>
+        <header>
+          <button data-act="menu" aria-label="Toggle sidebar"><span data-icon="menu"></span></button
+          ><span class="divider"></span><strong id="viewTitle">Chat</strong><span class="spacer"></span
+          ><button class="activity" data-act="tab" data-id="activity" id="activity">
+            <span data-icon="pulse"></span> Activity
+          </button>
+        </header>
+        <div id="pane" class="scroll"></div>
+        <section id="composer" hidden>
+          <form id="ask">
+            <div class="attachments" id="attached"></div>
+            <textarea
+              id="prompt"
+              maxlength="6000"
+              rows="2"
+              placeholder="Ask a question or add a text file…"
+              aria-label="Message"
+              required
+            ></textarea>
+            <div class="toolbar">
+              <button
+                type="button"
+                data-act="attach"
+                class="icon border"
+                aria-label="Attach a file"
+                title="Attach a text file"
+              >
+                <span data-icon="plus"></span>
+              </button>
+              <label class="model" title="Select a model"
+                ><span data-icon="layers"></span><span id="modelname">Auto</span><span data-icon="down"></span
+                ><select id="models" aria-label="Select a model"></select
+              ></label>
+              <span class="spacer"></span>
+              <button type="button" id="permission" data-act="tab" data-id="settings"></button>
+              <button class="send" id="send" type="submit" aria-label="Send message">
+                <span data-icon="arrow"></span>
+              </button>
+            </div>
+          </form>
+          <div id="extras"></div>
+        </section>
+      </main>
+    </div>
+    <input
+      hidden
+      type="file"
+      multiple
+      id="picker"
+      accept=".md,.txt,.csv,.tsv,.json,.py,.log,.html,.js,.css,.yaml,.yml,.xml"
+    />
+    <dialog id="modal"><div id="inside"></div></dialog>
+    <div role="status" id="message" hidden></div>
+  </body>
+</html>

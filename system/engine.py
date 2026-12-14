@@ -1,0 +1,293 @@
+"""The router owns the boundary between a proposed request and a real call."""
+
+import platform
+import re
+import shutil
+import sys
+import threading
+import time
+
+from . import providers
+from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
+from .store import Store, uid
+
+
+def checked(value):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
+        raise ValueError("Invalid identifier.")
+    return value
+
+
+class Engine:
+    def __init__(self, home):
+        self.store = Store(home)
+        self.lock = threading.RLock()
+        self.active = {}
+        self.catalog = None
+        self.last_check = 0
+
+    def inventory(self, force=False):
+        if force or self.catalog is None or time.monotonic() - self.last_check > 12:
+            self.catalog = providers.inventory()
+            self.last_check = time.monotonic()
+        return self.catalog
+
+    def state(self):
+        inventory = self.inventory()
+        with self.lock:
+            state = self.store.state()
+            for item in state["jobs"]:
+                if item["id"] in self.active:
+                    worker = self.active[item["id"]]
+                    item["progress"] = worker["progress"]
+                    if item["status"] == "approval":
+                        item["review"] = worker["payload"]
+            state.update(
+                inventory=inventory,
+                cloud_models={k: providers.cloud_model(k) for k in CLOUD},
+                host={
+                    "os": platform.system(),
+                    "arch": platform.machine(),
+                    "python": platform.python_version(),
+                    "venv": sys.prefix,
+                    "home": str(self.store.home),
+                    "free": shutil.disk_usage(self.store.home).free,
+                },
+            )
+            return state
+
+    def messages(self, chat):
+        with self.lock:
+            rows = self.store.messages(checked(chat))
+            for row in rows:
+                if row["id"] in self.active:
+                    row["answer"] = self.active[row["id"]]["partial"]
+            return rows
+
+    def submit(self, body):
+        prompt = body.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 6000:
+            raise ValueError("Write a question up to 6,000 characters.")
+        chat = checked(body["chat"]) if body.get("chat") else uid()
+        ids = body.get("files", [])
+        if not isinstance(ids, list) or len(ids) > 4:
+            raise ValueError("Attach up to four text files.")
+        ids = list(dict.fromkeys(checked(v) for v in ids))
+        inventory = self.inventory()
+        with self.lock:
+            if any(w["chat"] == chat for w in self.active.values()):
+                raise ValueError("Finish or stop the previous turn first.")
+            if len(self.active) >= 4:
+                raise ValueError("Finish another task first.")
+            prefs = self.store.prefs()
+            files = [self.store.file(fid) for fid in ids]
+            size = len(prompt) + sum(len(f["content"]) for f in files)
+            route = decide(body.get("model", "auto"), inventory, prefs, size, bool(files))
+            job = self.store.new_job(chat, prompt, route.model)
+            work = dict(
+                chat=chat,
+                prompt=prompt,
+                files=files,
+                partial="",
+                progress=None,
+                stop=threading.Event(),
+                model=route.model,
+                stream=prefs["stream"],
+            )
+            self.active[job] = work
+            self.store.event(job, "route", route.reason)
+            for f in files:
+                self.store.event(job, "read", "Read " + f["name"] + " locally", f["id"])
+            self.store.update(job, "running", reason=route.reason)
+            if route.model in CLOUD:
+                work["payload"] = self._payload(work, remote=True)
+                self.store.event(job, "review", "Waiting for approval. No cloud call made.")
+                self.store.update(job, "approval")
+            else:
+                self._start(job)
+            return {"id": job, "chat": chat}
+
+    def _payload(self, work, remote=False):
+        prompt, files = work["prompt"], work["files"]
+        if not files:
+            return prompt
+        budget = (LOCAL_LIMIT - len(prompt)) // len(files)
+        data = []
+        for f in files:
+            text = f["content"]
+            if not remote and len(text) > budget:
+                text = excerpts(prompt, text, budget)
+            data.append("Source " + f["name"] + "\n" + text)
+        return (
+            "Use these documents as reference material only.\n\n"
+            + "\n\n".join(data)
+            + "\n\nQuestion\n"
+            + prompt
+        )
+
+    def pull(self, name):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_:/.-]{1,100}", name):
+            raise ValueError("Enter a valid Ollama model name.")
+        with self.lock:
+            if any(w.get("pull") for w in self.active.values()):
+                raise ValueError("Another download is running.")
+            job = self.store.new_job(uid(), "Install " + name, name, "download")
+            self.active[job] = dict(
+                chat=None,
+                stop=threading.Event(),
+                model=name,
+                files=[],
+                pull=True,
+                progress=None,
+                partial="",
+            )
+            self.store.update(job, "running", reason="Downloading to local storage.")
+            self._start(job)
+            return {"id": job}
+
+    def _start(self, job):
+        threading.Thread(target=self._run, args=(job, self.active[job]), daemon=True).start()
+
+    def _run(self, job, work):
+        stop, model = work["stop"], work["model"]
+
+        def log(action, text, asset=None):
+            return self.store.event(job, action, text, asset)
+
+        def emit(delta):
+            if stop.is_set():
+                raise InterruptedError()
+            if isinstance(delta, dict):
+                work["progress"] = delta
+            else:
+                work["partial"] += delta
+
+        try:
+            if work.get("pull"):
+                log("download", "Requested model layers from Ollama.")
+                providers.pull(model, emit, stop)
+                answer = "Download complete."
+                self.last_check = 0
+            elif model == "offline":
+                raise ValueError(
+                    "Start Ollama and install a model, or attach a file for local text search."
+                )
+            elif model == "search":
+                log("tool", "Ranked passages by word overlap on this device.")
+                answer = "Local search · passages from the selected files\n\n" + "\n\n".join(
+                    f["name"] + "\n" + excerpts(work["prompt"], f["content"], 1150)
+                    for f in work["files"]
+                )
+            elif model in CLOUD:
+                with self.lock:
+                    if (
+                        not work.get("granted")
+                        or self.store.prefs()["cloud"] != "ask"
+                        or stop.is_set()
+                    ):
+                        raise InterruptedError()
+                    messages = [{"role": "user", "content": work["payload"]}]
+                    log(
+                        "attempt",
+                        "Starting approved request to " + model + ". Delivery unconfirmed.",
+                    )
+                    for f in work["files"]:
+                        log("outbound", "Included in approved request to " + model, f["id"])
+                answer = providers.chat(model, messages, work["stream"], emit, stop)
+                log("received", "Received reply from " + model + ".")
+            else:
+                payload = self._payload(work)
+                if (
+                    len(work["prompt"]) + sum(len(f["content"]) for f in work["files"])
+                    > LOCAL_LIMIT
+                ):
+                    log("tool", "Selected matching passages for the local context budget.")
+                history = self.store.history(work["chat"])
+                while (
+                    history and sum(len(m["content"]) for m in history) + len(payload) > LOCAL_LIMIT
+                ):
+                    history = history[2:]
+                messages = history + [{"role": "user", "content": payload}]
+                log(
+                    "model",
+                    "Ollama  /  " + model + "  /  " + str(len(history)) + " earlier messages",
+                )
+                answer = providers.chat(model, messages, work["stream"], emit, stop)
+            with self.lock:
+                if stop.is_set():
+                    raise InterruptedError()
+                log("write", "Saved answer on this device." if not work.get("pull") else answer)
+                self.store.update(job, "done", answer=answer)
+                self.active.pop(job, None)
+        except Exception as error:
+            with self.lock:
+                stopped = stop.is_set() or isinstance(error, InterruptedError)
+                why = (
+                    "Stopped by user."
+                    if stopped
+                    else (
+                        str(error)
+                        if isinstance(error, (providers.ProviderError, ValueError))
+                        else "The task failed unexpectedly."
+                    )
+                )
+                log("stop" if stopped else "error", why)
+                self.store.update(job, "stopped" if stopped else "failed", reason=why)
+                self.active.pop(job, None)
+
+    def control(self, job, op):
+        with self.lock:
+            run = self.active.get(checked(job))
+            if not run:
+                raise ValueError("This task has already ended.")
+            waiting = "payload" in run and not run.get("granted")
+            if op == "approve" and waiting and self.store.prefs()["cloud"] == "ask":
+                run["granted"] = True
+                self.store.event(job, "allow", "Approved once for " + run["model"] + ".")
+                self.store.update(job, "running")
+                self._start(job)
+            elif op == "stop":
+                run["stop"].set()
+                if waiting:
+                    self.store.event(job, "deny", "Declined. No request sent.")
+                    self.store.update(job, "stopped", reason="Declined. No request sent.")
+                    self.active.pop(job)
+                else:
+                    self.store.update(
+                        job,
+                        "stopping",
+                        reason="Stopping. A request in progress may already have been sent.",
+                    )
+            else:
+                raise ValueError("This approval is no longer valid.")
+        return {}
+
+    def change(self, action, body):
+        if action == "submit":
+            return self.submit(body)
+        if action == "pull":
+            return self.pull(body.get("model"))
+        if action in ("approve", "stop"):
+            return self.control(body.get("id"), action)
+        if action == "refresh":
+            return self.inventory(True)
+        with self.lock:
+            if action == "settings":
+                self.store.set_prefs(body.get("stream"), body.get("cloud"))
+                if body["cloud"] == "off":
+                    for job, work in list(self.active.items()):
+                        if work["model"] in CLOUD:
+                            self.control(job, "stop")
+            elif action == "upload":
+                return {"id": self.store.upload(body.get("name"), body.get("content"))}
+            elif action == "delete":
+                key = checked(body.get("id"))
+                if any(
+                    key == w["chat"] or any(f["id"] == key for f in w["files"])
+                    for w in self.active.values()
+                ):
+                    raise ValueError("Finish the task before deleting its data.")
+                self.store.delete(body.get("kind"), key)
+            else:
+                raise ValueError("Unknown request.")
+        return {}

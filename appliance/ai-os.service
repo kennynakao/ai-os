@@ -1,0 +1,32 @@
+[Unit]
+Description=AI OS workspace
+Requires=ai-os-venv.service
+After=ai-os-venv.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ai-os
+ExecStart=/opt/ai-os/.venv/bin/python -B -m system --port 8765
+Environment=AIOS_HOME=/var/lib/ai-os HOME=/var/lib/ai-os PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/ai-os.env
+DynamicUser=yes
+User=ai-os
+StateDirectory=ai-os
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

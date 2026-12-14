@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""AI OS laptop companion. No dependencies outside Python and OpenSSH."""
+
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import venv
+import webbrowser
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL_PORT = 8765
+TUNNEL_PORT = 8766
+LOOPBACK = "127.0.0.1"
+
+
+def port(value):
+    try:
+        number = int(value)
+        if 1 <= number <= 65535:
+            return number
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("Choose a port between 1 and 65535.")
+
+
+def destination(value):
+    # SSH aliases, regular hostnames and IPv4 addresses. Never accept flags.
+    if not re.fullmatch(r"(?:[A-Za-z0-9_][\w.-]*@)?[A-Za-z0-9_][\w.-]*", value, re.ASCII):
+        raise argparse.ArgumentTypeError("Use a hostname, SSH alias or user@hostname.")
+    return value
+
+
+def environment():
+    os.environ.setdefault("AIOS_HOME", str(ROOT / ".runtime" / "data"))
+    directory = ROOT / ".venv"
+    if not directory.exists():
+        print("Preparing the project environment in .venv …", flush=True)
+        venv.EnvBuilder(with_pip=True, prompt="AI OS", symlinks=os.name != "nt").create(directory)
+    scripts = directory / ("Scripts" if os.name == "nt" else "bin")
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
+    if not python.is_file() or not (directory / "pyvenv.cfg").is_file():
+        raise RuntimeError(
+            "Incomplete .venv. Move it aside and restart to create a fresh environment."
+        )
+    return python
+
+
+def health(number):
+    """Only recognize our loopback service. Never follow redirects or use a proxy."""
+    connection = http.client.HTTPConnection(LOOPBACK, number, timeout=0.6)
+    try:
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        if response.status == 200:
+            body = json.loads(response.read(4096))
+            return isinstance(body, dict) and body.get("app") == "ai-os"
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    finally:
+        connection.close()
+    return False
+
+
+def require_free(number):
+    with socket.socket() as check:
+        try:
+            check.bind((LOOPBACK, number))
+        except OSError as exc:
+            raise RuntimeError(
+                f"Cannot open {LOOPBACK}:{number}. Choose a different --port."
+            ) from exc
+
+
+def open_workspace(number, browser):
+    address = f"http://{LOOPBACK}:{number}/"
+    print(f"AI OS  ·  {address}", flush=True)
+    if browser:
+        try:
+            if webbrowser.open(address):
+                return
+        except (webbrowser.Error, OSError):
+            pass
+        print("Open the URL above in your browser.")
+
+
+def supervise(command, number, browser, remote=False):
+    """Keep the service or SSH session attached to the current terminal."""
+    timeout = 120 if remote else 25
+    try:
+        child = subprocess.Popen(command, cwd=ROOT)
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"Missing executable: {command[0]}") from exc
+    try:
+        deadline = time.monotonic() + timeout
+        while child.poll() is None:
+            if health(number) and child.poll() is None:
+                print(
+                    "Keep this window open. Press Ctrl+C to "
+                    + ("close the tunnel." if remote else "stop AI OS.")
+                )
+                open_workspace(number, browser)
+                return child.wait()
+            if time.monotonic() >= deadline:
+                hint = (
+                    "Check SSH, the Pi service and the remote port."
+                    if remote
+                    else "Check the server messages above."
+                )
+                raise RuntimeError(f"No response from AI OS. {hint}")
+            time.sleep(0.25)
+        raise RuntimeError(
+            f"Startup stopped early (exit {child.returncode}). Check the messages above."
+        )
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def start(number, browser):
+    if health(number):
+        print("AI OS is already running on this port. Reusing the connection.")
+        open_workspace(number, browser)
+        return 0
+    require_free(number)
+    python = environment()
+    if os.access(ROOT / ".runtime" / "ollama" / "ollama", os.X_OK):
+        try:
+            subprocess.run(
+                [str(ROOT / "scripts" / "local-ollama.sh"), "start"],
+                cwd=ROOT,
+                check=True,
+                timeout=45,
+            )
+        except (subprocess.SubprocessError, OSError) as error:
+            print(f"Could not start local Ollama ({error}). Continuing with AI OS.", flush=True)
+    print("Starting AI OS on this computer …", flush=True)
+    return supervise([str(python), "-E", "-m", "system", "--port", str(number)], number, browser)
+
+
+def ssh_command(host):
+    # Retain normal SSH host-key verification. No shared SSH master or agent forwarding.
+    return [
+        "ssh",
+        "-S",
+        "none",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+        "--",
+        destination(host),
+    ]
+
+
+def tunnel(host, number, remote_port, browser):
+    require_free(number)
+    print(f"Connecting to {host}. Complete any SSH prompts in this window.", flush=True)
+    mapping = f"{LOOPBACK}:{number}:{LOOPBACK}:{remote_port}"
+    command = ssh_command(host)
+    command[1:1] = ["-N", "-T", "-o", "ExitOnForwardFailure=yes", "-L", mapping]
+    return supervise(command, number, browser, remote=True)
+
+
+def shell(pi):
+    print("AI OS environment  ·  Type exit to leave the shell.", flush=True)
+    if pi:
+        command = ssh_command(pi)
+        command.insert(1, "-t")
+        command.append(
+            "cd /opt/ai-os && exec /bin/bash --noprofile --rcfile /opt/ai-os/.venv/bin/activate -i"
+        )
+    else:
+        python = environment()
+        if os.name == "nt":
+            command = ["cmd.exe", "/D", "/K", "call .venv\\Scripts\\activate.bat"]
+        else:
+            bash = shutil.which("bash")
+            if not bash:
+                raise RuntimeError("Use your shell to run: . .venv/bin/activate")
+            os.environ["BASH_SILENCE_DEPRECATION_WARNING"] = "1"
+            command = [bash, "--noprofile", "--rcfile", str(python.parent / "activate"), "-i"]
+    return subprocess.call(command, cwd=ROOT)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run AI OS here or connect to a Raspberry Pi.")
+    sub = parser.add_subparsers(dest="action")
+    local = sub.add_parser("start", help="Start the laptop workspace (default)")
+    remote = sub.add_parser("connect", help="Open a Raspberry Pi workspace over SSH")
+    remote.add_argument("host", type=destination, help="user@hostname or SSH alias")
+    remote.add_argument("--remote-port", type=port, default=LOCAL_PORT, help="Pi service port")
+    for cmd, default in ((local, LOCAL_PORT), (remote, TUNNEL_PORT)):
+        cmd.add_argument(
+            "--port", type=port, default=default, help=f"Laptop port (default {default})"
+        )
+        cmd.add_argument(
+            "--no-browser", action="store_true", help="Print the URL without opening it"
+        )
+    console = sub.add_parser("shell", help="Open a terminal inside the Python environment")
+    console.add_argument("--pi", type=destination, help="Open the Pi's environment over SSH")
+    args = parser.parse_args(argv)
+    if args.action == "shell":
+        return shell(args.pi)
+    if args.action == "connect":
+        return tunnel(args.host, args.port, args.remote_port, not args.no_browser)
+    if args.action is None:
+        return start(LOCAL_PORT, True)
+    return start(args.port, not args.no_browser)
+
+
+def interrupted(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    if sys.version_info < (3, 9):
+        sys.exit("AI OS requires Python 3.9 or newer.")
+    signal.signal(signal.SIGTERM, interrupted)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, interrupted)
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nAI OS companion closed.")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"AI OS: {error}")

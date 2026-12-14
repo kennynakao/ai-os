@@ -1,0 +1,296 @@
+"""Single-attempt, explicitly addressed model transports. Routing belongs to the caller."""
+
+from contextlib import contextmanager
+from http.client import HTTPException
+import json
+import os
+import re
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+
+_OLLAMA = "http://127.0.0.1:11434/api/"
+_CLOUD = {
+    "openai": ("https://api.openai.com/v1/responses", "gpt-5-mini"),
+    "anthropic": ("https://api.anthropic.com/v1/messages", "claude-haiku-5-5"),
+}
+# Library names only. A dotted/slashed registry host or URL must not be
+# accidentally handed to Ollama as a pull target.
+_NAME = re.compile(
+    r"(?:[a-zA-Z0-9_-]+/)?[a-zA-Z0-9][a-zA-Z0-9_.-]*(?::[a-zA-Z0-9][a-zA-Z0-9_.-]*)?"
+)
+_CLOUD_TAG = re.compile(r"(^|[-_./:])cloud($|[-_./:])", re.I)
+
+
+class ProviderError(RuntimeError):
+    """Safe to show to the user. Never include raw HTTP errors, bodies or keys."""
+
+
+def cloud_model(provider):
+    return os.getenv("AIOS_" + provider.upper() + "_MODEL", "").strip() or _CLOUD[provider][1]
+
+
+def _key(provider):
+    return os.getenv(provider.upper() + "_API_KEY", "").strip()
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# In particular, neither HTTP_PROXY nor macOS proxy settings can redirect
+# loopback traffic. Do not follow provider redirects with credentials.
+_http = build_opener(ProxyHandler({}), _NoRedirect())
+
+
+@contextmanager
+def _open(url, body=None, headers=None, timeout=180):
+    label = "Ollama" if url.startswith(_OLLAMA) else "Cloud provider"
+    try:
+        data = None if body is None else json.dumps(body).encode()
+        request = Request(
+            url, data=data, headers={"Content-Type": "application/json", **(headers or {})}
+        )
+        with _http.open(request, timeout=timeout) as response:
+            yield response
+    except HTTPError as exc:
+        exc.close()
+        raise ProviderError(f"{label} rejected the request (HTTP {exc.code}).") from None
+    except InterruptedError:
+        raise
+    except (OSError, HTTPException):
+        raise ProviderError(f"{label} is unreachable or the connection was interrupted.") from None
+    except (ValueError, TypeError, AttributeError, KeyError):
+        raise ProviderError(f"Invalid {label} request or response.") from None
+
+
+def _decode(raw):
+    obj = json.loads(raw)
+    if not isinstance(obj, dict) or obj.get("error"):
+        raise ProviderError("Provider returned an error or invalid response.")
+    return obj
+
+
+def _local(path, body=None, timeout=3):
+    with _open(_OLLAMA + path, body, timeout=timeout) as response:
+        return _decode(response.read())
+
+
+def _remote(meta):
+    return bool(meta.get("remote_host") or meta.get("remote_model"))
+
+
+def _local_name(name):
+    return (
+        isinstance(name, str)
+        and len(name) <= 200
+        and _NAME.fullmatch(name)
+        and not _CLOUD_TAG.search(name)
+        and name not in _CLOUD
+    )
+
+
+def _tags():
+    entries = _local("tags").get("models", [])
+    if not isinstance(entries, list):
+        raise ProviderError("Invalid model list.")
+    return [
+        entry
+        for entry in entries
+        if isinstance(entry, dict) and _local_name(entry.get("name")) and not _remote(entry)
+    ]
+
+
+def inventory():
+    """Read local inventory only. Cloud availability indicates configuration, not login."""
+    result = {"cloud": [name for name in _CLOUD if _key(name)], "models": [], "online": False}
+    try:
+        entries = _tags()
+    except ProviderError:
+        return result
+    result["online"] = True
+    try:
+        loaded = {m["name"] for m in _local("ps").get("models", [])}
+    except (ProviderError, KeyError, TypeError):
+        loaded = set()
+    for entry in entries:
+        name = entry["name"]
+        size = entry.get("size")
+        result["models"].append(
+            {
+                "name": name,
+                "size": size if isinstance(size, int) else 0,
+                "loaded": name in loaded,
+            }
+        )
+    return result
+
+
+def _check(cancel):
+    if cancel.is_set():
+        raise InterruptedError("Cancelled")
+
+
+def _check_local(name):
+    if not _local_name(name) or not any(m["name"] == name for m in _tags()):
+        raise ProviderError("Select an installed local Ollama model.")
+    # An ordinary-looking name can alias a cloud model. Check before sending
+    # any messages, including when the model was already listed in inventory.
+    meta = _local("show", {"model": name}, timeout=15)
+    if _remote(meta):
+        raise ProviderError("Remote Ollama aliases cannot be used as local models.")
+    if meta.get("capabilities") and "completion" not in meta["capabilities"]:
+        raise ProviderError("The selected Ollama model does not support chat.")
+
+
+def pull(name, emit, cancel):
+    """Download a Library model. Progress totals are per Ollama layer."""
+    _check(cancel)
+    if not _local_name(name):
+        raise ProviderError("Choose a local Ollama Library model.")
+    with _open(_OLLAMA + "pull", {"model": name, "stream": True}, timeout=300) as response:
+        for line in response:
+            _check(cancel)
+            if not line.strip():
+                continue
+            item = _decode(line)
+            status = item["status"]
+            emit(
+                {
+                    "status": str(status),
+                    "completed": int(item.get("completed", 0)),
+                    "total": int(item.get("total", 0)),
+                }
+            )
+            if status == "success":
+                return
+    raise ProviderError("Model download ended without confirmation.")
+
+
+def _sse(response):
+    """Read JSON server-sent events, ignoring keepalives and event labels."""
+    fields = []
+    for line in response:
+        if line.startswith(b"data:"):
+            fields.append(line[5:].strip())
+        elif not line.strip() and fields:
+            raw = b"\n".join(fields)
+            if raw == b"[DONE]":
+                return
+            yield _decode(raw)
+            fields.clear()
+    if fields and fields != [b"[DONE]"]:
+        yield _decode(b"\n".join(fields))
+
+
+def _cloud_request(provider, messages, stream):
+    key = _key(provider)
+    if not key:
+        raise ProviderError("No API key configured for the selected provider.")
+    payload = {"model": cloud_model(provider), "stream": stream}
+    if provider == "openai":
+        payload.update(input=messages, store=False, max_output_tokens=4096)
+        headers = {"Authorization": "Bearer " + key}
+    else:
+        payload.update(messages=messages, max_tokens=4096)
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    return _CLOUD[provider][0], payload, headers
+
+
+def _final(provider, obj):
+    if provider == "openai":
+        if obj.get("status", "completed") != "completed":
+            raise ProviderError("OpenAI did not complete the response.")
+        for message in obj["output"]:
+            if message.get("type") == "message":
+                for part in message["content"]:
+                    if part["type"] == "output_text":
+                        yield part["text"]
+                    elif part["type"] == "refusal":
+                        yield part["refusal"]
+    else:
+        if obj.get("stop_reason") == "max_tokens":
+            raise ProviderError("Claude reached its output limit.")
+        for part in obj["content"]:
+            if part["type"] == "text":
+                yield part["text"]
+
+
+def _chunks(model, response, stream, cancel):
+    if model not in _CLOUD:
+        for raw in response if stream else [response.read()]:
+            _check(cancel)
+            if not raw.strip():
+                continue
+            chunk = _decode(raw)
+            if _remote(chunk):
+                raise ProviderError("Unexpected remote response from Ollama.")
+            yield chunk.get("message", {}).get("content", "")
+            if chunk.get("done") is True:
+                if chunk.get("done_reason") == "length":
+                    raise ProviderError("Ollama reached its output limit.")
+                return
+    elif not stream:
+        yield from _final(model, _decode(response.read()))
+        return
+    else:
+        for event in _sse(response):
+            _check(cancel)
+            kind = event.get("type")
+            if kind in ("error", "response.failed", "response.incomplete"):
+                raise ProviderError("Cloud generation did not complete.")
+            if model == "openai":
+                if kind == "response.completed":
+                    return
+                if kind in ("response.output_text.delta", "response.refusal.delta"):
+                    yield event["delta"]
+            elif kind == "message_stop":
+                return
+            elif kind == "message_delta" and event["delta"].get("stop_reason") == "max_tokens":
+                raise ProviderError("Claude reached its output limit.")
+            elif kind == "content_block_delta" and event["delta"]["type"] == "text_delta":
+                yield event["delta"]["text"]
+    raise ProviderError("Response ended before the provider confirmed completion.")
+
+
+def chat(model, messages, stream, emit, cancel):
+    """Dispatch exactly one generation. Only visible text reaches the caller."""
+    _check(cancel)
+    if not isinstance(model, str) or not isinstance(messages, list) or not messages:
+        raise ProviderError("A model and messages are required.")
+    clean = []
+    for msg in messages:
+        if (
+            not isinstance(msg, dict)
+            or msg.get("role") not in ("user", "assistant")
+            or not isinstance(msg.get("content"), str)
+        ):
+            raise ProviderError("Only user and assistant text messages are supported.")
+        clean.append({"role": msg["role"], "content": msg["content"]})
+    if model in _CLOUD:
+        url, body, headers = _cloud_request(model, clean, bool(stream))
+    else:
+        _check_local(model)
+        url, headers = _OLLAMA + "chat", {}
+        body = {
+            "model": model,
+            "stream": bool(stream),
+            "messages": clean,
+            "options": {"num_ctx": 4096},
+        }
+    _check(cancel)
+    parts = []
+    with _open(url, body, headers) as response:
+        for part in _chunks(model, response, stream, cancel):
+            _check(cancel)
+            if not isinstance(part, str):
+                raise ProviderError("Received invalid message content.")
+            if part:
+                parts.append(part)
+                if stream:
+                    emit(part)
+    _check(cancel)
+    if not parts:
+        raise ProviderError("Provider returned no text.")
+    return "".join(parts)

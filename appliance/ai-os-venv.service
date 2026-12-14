@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare AI OS Python environment
+Before=ai-os.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -m venv --without-pip /opt/ai-os/.venv
+RemainAfterExit=yes
+UMask=0022
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/ai-os
