@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AI OS Chat
+Comment=Open your AI workspace and inspect local activity
+Icon=/usr/share/ai-os/icons/chat.svg
+Exec=/usr/local/bin/aios-open chat
+Terminal=false
+StartupNotify=false
+Categories=Utility;
+Keywords=AI;Models;Chat;Assistant;

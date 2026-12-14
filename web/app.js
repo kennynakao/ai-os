@@ -1,12 +1,21 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const icons = {
+  harness: 'M4 5h6v6H4zM14 13h6v6h-6zM7 11v3q0 2 2 2h5M10 8h6q1 0 1 1v4',
+  compare: 'M4 4h6v16H4zM14 4h6v16h-6z',
+  check: 'm4 12 5 5L20 6',
+  edit: 'M15 5l4 4M3 21l5-1 13-13a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16Z',
+
   plus: 'M12 5v14M5 12h14',
   arrow: 'M12 19V5m-6 6 6-6 6 6',
   chevron: 'm9 6 6 6-6 6',
   down: 'm6 9 6 6 6-6',
   x: 'M6 6l12 12M6 18 18 6',
-  menu: 'M3 5q0-2 2-2h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2zM9 3v18',
+  expand: 'M14 4h6v6m0-6-6 6M4 14v6h6m-6 0 6-6',
+  compact: 'M20 10h-6V4m0 6 6-6M4 14h6v6m0-6-6 6',
+  history: 'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l3 2',
+  paperclip: 'M21 10 11 20a6 6 0 0 1-8.5-8.5L12 2a4 4 0 0 1 5.7 5.7l-9.5 9.5a2 2 0 0 1-2.8-2.8L14 6',
+
   chat: 'M20 12a8 8 0 0 1-12 7l-5 1 1.7-4.5A8 8 0 1 1 20 12Z',
   library: 'M4 4v16m4-16v16m4-15v15m3-15 5 14',
   pulse: 'M2 12h5l3-8 4 16 3-8h5',
@@ -54,7 +63,7 @@ const names = {
   settings: 'Settings',
   host: 'Environment',
 };
-const nav = { chat: 'chat', library: 'library', activity: 'pulse', data: 'data' };
+
 const catalog = [
   ['qwen2.5:0.5b', 'Compact general chat for a first local run.'],
   ['llama3.2:1b', 'Small language model for everyday tasks.'],
@@ -111,18 +120,159 @@ const intro = (title, sub, button = '') =>
 const section = (title) => `<div class="section"><h2>${title}</h2></div>`;
 const empty = (i, title, sub, button = '') =>
   `<div class="empty">${icon(i)}<h3>${title}</h3><p>${sub}</p>${button}</div>`;
-function orbit() {
-  let curves = '';
-  for (let n = 0; n < 44; n++) {
-    let a = (n * Math.PI) / 44;
-    curves += `<ellipse cx="60" cy="53" rx="${44 + 4 * Math.sin(4 * a)}" ry="${18 + 6 * Math.cos(4 * a)}" transform="rotate(${(n * 180) / 44} 60 53)" stroke="${n < 22 ? '#128266' : '#155749'}" stroke-opacity=".68" stroke-width=".92"/>`;
+
+// Roll a twisting elliptical tube through its own center. Draw only its
+// camera-facing facets, back to front, so no WebGL context is necessary.
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+let frame,
+  phase = 0;
+function drawRing(ctx, t) {
+  const { sin, cos, PI, hypot, max, min } = Math,
+    n = 92,
+    m = 28,
+    tau = PI * 2;
+  const points = [],
+    facets = [];
+  const tilt = 0.56 + 0.18 * sin(0.63 * t),
+    ct = cos(tilt),
+    st = sin(tilt);
+  const roll = -0.48 + 0.32 * cos(0.52 * t),
+    cr = cos(roll),
+    sr = sin(roll);
+  for (let i = 0; i < n; i++) {
+    const u = (i * tau) / n;
+    const twist = 1.5 * u - 0.55 * t,
+      wobble = 0.135 * sin(2 * u + 0.84 * t);
+    for (let j = 0; j < m; j++) {
+      const v = (j * tau) / m,
+        p = v + t + 0.35 * sin(2 * u);
+      const a = 0.505 * cos(p),
+        b = 0.34 * sin(p);
+      const r = 1 + a * cos(twist) - b * sin(twist);
+      const z = wobble + a * sin(twist) + b * cos(twist);
+      const theta = u + 0.14 * sin(p + twist);
+      const x = r * cos(theta),
+        y = r * sin(theta);
+      const yy = y * ct - z * st,
+        depth = y * st + z * ct,
+        scale = 114 / (1 - depth * 0.095);
+      points.push([200 + scale * (cr * x - sr * yy), 184 + scale * (sr * x + cr * yy), depth * 114]);
+    }
   }
-  return `<svg class="orbit" viewBox="0 0 120 106" fill="none" aria-hidden="true">${curves}</svg>`;
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    for (let j = 0; j < m; j++) {
+      // Half a turn in the cross section joins the ends of the twist.
+      const k = next ? j : (j + m / 2) % m;
+      const a = points[i * m + j],
+        b = points[next * m + k],
+        c = points[next * m + ((k + 1) % m)],
+        d = points[i * m + ((j + 1) % m)];
+      const dx = c[0] - a[0],
+        dy = c[1] - a[1],
+        dz = c[2] - a[2],
+        ex = d[0] - b[0],
+        ey = d[1] - b[1],
+        ez = d[2] - b[2];
+      let x = dy * ez - dz * ey,
+        y = dz * ex - dx * ez,
+        z = dx * ey - dy * ex;
+      if (z <= 0) continue;
+      const length = hypot(x, y, z);
+      x /= length;
+      y /= length;
+      z /= length;
+      const key = max(0, -0.36 * x - 0.72 * y + 0.59 * z),
+        edge = (1 - z) ** 2;
+      const light = 0.46 + 0.47 * key + 0.33 * edge + 0.08 * sin(((j * tau) / m) * 4 + ((i * tau) / n) * 2);
+      const spec = 88 * max(0, -0.24 * x - 0.42 * y + 0.87 * z) ** 12 + 34 * edge;
+      const warm = 0.5 + 0.5 * cos((j * tau) / m + ((i * tau) / n) * 1.5 + 0.65 * sin(t));
+      const rgb = [112 + 154 * warm, 81 + 64 * warm, 245 - 133 * warm].map((v) =>
+        min(255, Math.round(v * light + spec)),
+      );
+      facets.push({ a, b, c, d, depth: a[2] + b[2] + c[2] + d[2], color: 'rgb(' + rgb.join(',') + ')' });
+    }
+  }
+  ctx.clearRect(0, 0, 400, 368);
+  ctx.lineJoin = 'round';
+  facets.sort((a, b) => a.depth - b.depth);
+  for (const { a, b, c, d, color } of facets) {
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(b[0], b[1]);
+    ctx.lineTo(c[0], c[1]);
+    ctx.lineTo(d[0], d[1]);
+    ctx.closePath();
+    ctx.fillStyle = ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(a[0], a[1]);
+    ctx.lineTo(d[0], d[1]);
+    ctx.strokeStyle = 'rgba(36,13,63,.39)';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+  }
 }
+function animateRing() {
+  cancelAnimationFrame(frame);
+  const canvas = document.getElementById('torus');
+  if (!canvas || document.hidden) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    canvas.replaceWith(Object.assign(new Image(), { src: '/icon.svg', className: 'torus', alt: '' }));
+    return;
+  }
+  let last = performance.now();
+  drawRing(ctx, phase);
+  function loop(now) {
+    if (now - last >= 40) {
+      phase += Math.min(100, now - last) * 0.00125;
+      last = now;
+      drawRing(ctx, phase);
+    }
+    frame = requestAnimationFrame(loop);
+  }
+  if (!still.matches) frame = requestAnimationFrame(loop);
+}
+document.addEventListener('visibilitychange', animateRing);
+still.addEventListener('change', animateRing);
+const art = '<canvas id="torus" class="torus" width="400" height="368" aria-hidden="true"></canvas>';
 function startScreen() {
-  const ready = state.inventory.models.length;
-  return `<div class="hero">${orbit()}<h1>What should we work on?</h1><p>${ready ? 'Choose a model or let Auto pick one for you.' : 'Add a local model or search a text file on this device.'}</p></div>`;
+  return `<div class="hero">${art}<h1>How can I help?</h1>${!state.inventory.models.length ? '<p>Add a local model or search a text file.</p>' : ''}</div>`;
 }
+const rail = $('side');
+const historyButton = rail.querySelector('[data-act="history"]');
+let expanded = false;
+try {
+  expanded = localStorage.getItem('aios-window') === 'expanded';
+} catch {}
+function sizeWindow(wide) {
+  expanded = wide;
+  $('layout').classList.toggle('compact', !wide);
+  $('expand').innerHTML = icon(wide ? 'compact' : 'expand');
+  const label = wide ? 'Restore compact window' : 'Expand window';
+  $('expand').setAttribute('aria-label', label);
+  $('expand').title = label + ' (Alt + Enter)';
+}
+sizeWindow(expanded);
+function toggleSize() {
+  const el = $('pane'),
+    bottom = el.scrollHeight - el.clientHeight - el.scrollTop < 65;
+  sizeWindow(!expanded);
+  try {
+    localStorage.setItem('aios-window', expanded ? 'expanded' : 'compact');
+  } catch {}
+  if (bottom && chat && view === 'chat') el.scrollTop = el.scrollHeight;
+}
+function toggleHistory(visible) {
+  historyButton.setAttribute('aria-expanded', String(visible));
+  $('history').hidden = $('scrim').hidden = !visible;
+  if (visible) $('history').querySelector('button').focus();
+  else if ($('history').contains(document.activeElement)) historyButton.focus();
+}
+let historyKey = '';
 function sidebar() {
   const jobs = state.jobs.filter(active),
     online = state.inventory.online;
@@ -130,19 +280,125 @@ function sidebar() {
   $('runtime').textContent = online
     ? state.inventory.models.length + ' local model' + (state.inventory.models.length === 1 ? '' : 's')
     : 'Ollama offline';
-  $('activity').innerHTML =
-    icon('pulse') + (jobs.length ? jobs.length + ' active' : 'Activity') + '<span class="keys">⌘ J</span>';
-  $('viewTitle').textContent = names[view];
-  $('nav').innerHTML = Object.entries(nav)
-    .map(([k, i]) => btn('tab', k, icon(i) + names[k], view === k ? 'chosen' : ''))
-    .join('');
+  $('lamp').classList.toggle('muted', !online);
+  $('activity').classList.toggle('busy', !!jobs.length);
+  $('activity').dataset.tip = jobs.length ? 'Activity · ' + jobs.length + ' active' : 'Activity';
+  $('viewTitle').textContent = view === 'chat' ? turns[0]?.question || 'New chat' : names[view];
+  rail.querySelectorAll('[data-act="tab"]').forEach((button) => {
+    const selected = button.dataset.id === view;
+    button.classList.toggle('chosen', selected);
+    if (selected) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
   const chats = new Map(state.jobs.filter((j) => j.kind === 'chat').map((j) => [j.chat, j.title]));
-  $('recent').innerHTML =
-    Array.from(chats, ([k, t]) =>
-      btn('chat', k, `<span class="cut">${e(t)}</span>`, chat === k && view === 'chat' ? 'chosen' : ''),
-    ).join('') || '<small>No conversations yet</small>';
+  const key = JSON.stringify([chat, view, ...chats]);
+  if (historyKey !== key) {
+    $('recent').innerHTML =
+      Array.from(chats, ([k, t]) =>
+        btn(
+          'chat',
+          k,
+          icon('chat') + `<span class="cut">${e(t)}</span>`,
+          chat === k && view === 'chat' ? 'chosen' : '',
+        ),
+      ).join('') || '<p>Your chats will appear here.</p>';
+    historyKey = key;
+  }
+}
+const defaultHarness = {
+  id: 'direct',
+  name: 'Direct',
+  description: 'Ask a question using the selected model.',
+  min_files: 0,
+  skills: ['Route', 'Answer'],
+};
+const harnesses = () => (state.harnesses?.length ? state.harnesses : [defaultHarness]);
+let harness = 'direct';
+try {
+  harness = localStorage.getItem('aios-harness') || 'direct';
+} catch {}
+function currentHarness() {
+  const item = harnesses().find((h) => h.id === harness) || defaultHarness;
+  return model === 'search' ? defaultHarness : item;
+}
+const required = (h) => Math.max(0, h.min_files - attached.length);
+function harnessHint(h) {
+  const count = required(h);
+  return count
+    ? 'Attach ' +
+        count +
+        (attached.length ? ' more' : '') +
+        ' file' +
+        (count === 1 ? '' : 's') +
+        ' to use ' +
+        h.name +
+        '.'
+    : '';
+}
+function skillNodes(skills) {
+  return `<span class="skill-chain">${skills.map((skill, i) => `<span class="skill-node">${i ? icon('chevron') : ''}<span>${e(skill)}</span></span>`).join('')}</span>`;
+}
+function harnessCards() {
+  return `<div class="harness-list">${harnesses()
+    .map((h) => {
+      const selected = h.id === currentHarness().id;
+      const incompatible = model === 'search' && h.id !== 'direct';
+      const title = incompatible
+        ? 'Requires chat model'
+        : required(h)
+          ? 'Needs ' +
+            required(h) +
+            (attached.length ? ' more' : '') +
+            ' file' +
+            (required(h) === 1 ? '' : 's')
+          : 'Ready';
+      const type =
+        { direct: 'chat', research: 'search', compare: 'compare', editor: 'edit' }[h.id] || 'harness';
+      return `<button type="button" class="harness-card" data-act="use-harness" data-id="${e(h.id)}" aria-pressed="${selected}" ${incompatible ? 'disabled' : ''}>
+    <span class="harness-icon">${icon(type)}</span>
+    <span class="harness-body">
+      <span class="line"><strong>${e(h.name)}</strong><small class="${required(h) || incompatible ? 'missing' : 'ready'}">${title}</small><span class="spacer"></span><span class="check">${selected ? icon('check') : ''}</span></span>
+      <span class="harness-desc">${e(h.description)}</span>
+      ${skillNodes(h.skills)}
+    </span>
+  </button>`;
+    })
+    .join('')}</div>`;
+}
+function showHarnesses() {
+  const explanation =
+    model === 'search'
+      ? 'File search works with Direct only. Pick a chat model to use other harnesses.'
+      : 'Choose how to handle your message. Each row shows the skills used in order.';
+  modal('Harnesses & skills', `<small>${e(explanation)}</small>${harnessCards()}`);
+}
+function pickHarness(id) {
+  if (!harnesses().some((h) => h.id === id)) return;
+  if (model === 'search' && id !== 'direct')
+    return toast('Choose a chat model first. File search works with Direct only.');
+  harness = id;
+  try {
+    localStorage.setItem('aios-harness', harness);
+  } catch {}
+  close();
+  if (view !== 'chat') return go('chat');
+  compose();
+  $('prompt').focus();
+}
+function syncHarness() {
+  const item = currentHarness(),
+    hint = harnessHint(item);
+  $('harness-name').textContent = item.name;
+  $('harness').title = 'Harnesses & skills · ' + item.name;
+  $('harness').setAttribute('aria-label', 'Select harness · ' + item.name);
+  $('harness-note').textContent = hint;
+  $('harness-note').hidden = !hint;
+  $('send').title = hint || 'Send message';
+  return !!hint;
 }
 function compose() {
+  attached = attached.filter((id) => state.files.some((f) => f.id === id));
+
   const inv = state.inventory;
   const list = [
     'auto',
@@ -161,6 +417,7 @@ function compose() {
   $('permission').innerHTML =
     state.prefs.cloud === 'off' ? icon('lock') + 'Local only' : icon('cloud') + 'Ask before cloud';
   $('permission').title = state.prefs.cloud === 'off' ? 'Local only' : 'Ask before cloud';
+  $('permission').setAttribute('aria-label', $('permission').title);
   $('attached').innerHTML = state.files
     .filter((f) => attached.includes(f.id))
     .map((f) =>
@@ -174,7 +431,7 @@ function compose() {
     )
     .join('');
   const task = turns.find(active);
-  $('send').disabled = !!task || locked;
+  $('send').disabled = syncHarness() || !!task || locked;
   $('extras').innerHTML = chat
     ? `<small>${task ? 'Task in progress. Open Activity for details.' : 'Chat history is saved on this device.'}</small>`
     : btn('attach', '', icon('file') + 'Add a file', 'chip') +
@@ -234,8 +491,9 @@ function library() {
         section('Ollama library') +
         `<form class="line" id="custom"><input type="text" placeholder="Model name, e.g. qwen3:0.6b" required maxlength="100" aria-label="Ollama model name"><button class="primary">Download</button></form><p class="dim">Downloads contact the model registry. ${fmt(state.host.free)} free on the workspace disk.</p>`
       : '') +
-    section('Built-in workflows') +
-    `<div class="panel"><div class="row">${icon('star')}<div><strong>Direct chat</strong><small>Router · Selected model · Local history</small></div></div><div class="row">${icon('file')}<div><strong>Document question</strong><small>Read attachments · Select passages for long local inputs · Answer</small></div></div></div>`
+    section('Harnesses & skills') +
+    '<small>Select a workflow to use it in chat.</small>' +
+    harnessCards()
   );
 }
 function jobRow(j) {
@@ -270,7 +528,7 @@ function activity() {
   );
 }
 function timeline(events) {
-  return `<div class="trace">${events.map((k) => `<div class="line"><time>${stamp(k.created)}</time>${icon({ read: 'file', model: 'layers', outbound: 'cloud', write: 'data', attempt: 'cloud', stop: 'stop', error: 'x', download: 'download' }[k.action] || 'pulse')}<span>${e(k.label)}</span></div>`).join('') || '<div class="row">Waiting for activity…</div>'}</div>`;
+  return `<div class="trace">${events.map((k) => `<div class="line"><time>${stamp(k.created)}</time>${icon({ read: 'file', model: 'layers', harness: 'harness', skill: 'star', outbound: 'cloud', write: 'data', attempt: 'cloud', stop: 'stop', error: 'x', download: 'download' }[k.action] || 'pulse')}<span>${e(k.label)}</span></div>`).join('') || '<div class="row">Waiting for activity…</div>'}</div>`;
 }
 function trace(id) {
   const j = state.jobs.find((j) => j.id === id);
@@ -308,7 +566,7 @@ function mapView() {
       btn('upload', '', icon('plus') + 'Import text', 'primary'),
     ) +
     `<div class="card"><small>Approximate local storage</small><h1>${fmt(total)}</h1><div class="bar"><span style="width:${n}%"></span><span style="flex:1"></span></div>
- <div class="legend"><span><span class="dot"></span>Models · ${fmt(models)}</span><span><span class="dot" style="background:#d2a465"></span>Workspace database · ${fmt(state.db_size)}</span></div></div>` +
+ <div class="legend"><span><span class="dot"></span>Models · ${fmt(models)}</span><span><span class="dot" style="background:var(--warm)"></span>Workspace database · ${fmt(state.db_size)}</span></div></div>` +
     section('Imported files · ' + fmt(fsize)) +
     (files.length
       ? `<div class="panel">${files
@@ -417,6 +675,7 @@ function render(force = false) {
           ? startScreen()
           : transcript()
         : `<div class="page">${{ library, activity, data: mapView, settings, host: environment }[view]()}</div>`;
+    animateRing();
     if (force) el.scrollTop = 0;
     if (view === 'chat' && !home && (bottom || force)) el.scrollTop = el.scrollHeight;
   }
@@ -439,7 +698,7 @@ async function refresh(force = false) {
 }
 async function go(k, c) {
   close();
-  $('layout').classList.remove('show');
+  toggleHistory(false);
   view = k;
   if (c !== undefined) {
     if (chat !== c || !c) {
@@ -486,10 +745,11 @@ function choose() {
   );
 }
 async function action(a, id) {
-  if (a === 'menu') {
-    $('layout').classList.toggle(matchMedia('(max-width:700px)').matches ? 'show' : 'shut');
-    return;
-  }
+  if (a === 'harnesses') return showHarnesses();
+  if (a === 'use-harness') return pickHarness(id);
+  if (a === 'expand') return toggleSize();
+  if (a === 'history') return toggleHistory($('history').hidden);
+  if (a === 'dismiss') return toggleHistory(false);
   if (a === 'close') return close();
   if (a === 'new') return go('chat', '');
   if (a === 'tab') return go(id);
@@ -497,6 +757,8 @@ async function action(a, id) {
   if (a === 'use') {
     await go('chat', '');
     model = id;
+    if (model === 'search' && harness !== 'direct')
+      toast('File search uses Direct. Switch to a chat model to restore your harness.');
     compose();
     return;
   }
@@ -582,6 +844,8 @@ document.addEventListener('change', async (ev) => {
     const id = ev.target.id;
     if (id === 'models') {
       model = ev.target.value;
+      if (model === 'search' && harness !== 'direct')
+        toast('File search uses Direct. Switch to a chat model to restore your harness.');
       compose();
     }
     if (id === 'picker') {
@@ -602,11 +866,11 @@ document.addEventListener('change', async (ev) => {
 $('ask').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const prompt = $('prompt').value.trim();
-  if (!prompt || locked || turns.some(active)) return;
+  if (!prompt || locked || turns.some(active) || syncHarness()) return;
   locked = true;
   compose();
   try {
-    const res = await api('submit', { chat, prompt, model, files: attached });
+    const res = await api('submit', { chat, prompt, model, harness: currentHarness().id, files: attached });
     chat = res.chat;
     attached = [];
     $('prompt').value = '';
@@ -625,7 +889,16 @@ $('prompt').addEventListener('input', (ev) => {
   ev.target.style.height = Math.max(48, ev.target.scrollHeight) + 'px';
 });
 document.addEventListener('keydown', (ev) => {
-  if ($('modal').open) return;
+  if ($('modal').open || ev.isComposing) return;
+  if (ev.key === 'Escape' && !$('history').hidden) {
+    toggleHistory(false);
+    return;
+  }
+  if (ev.altKey && ev.key === 'Enter') {
+    ev.preventDefault();
+    toggleSize();
+    return;
+  }
   if (ev.target === $('prompt') && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
     ev.preventDefault();
     $('ask').requestSubmit();
@@ -647,6 +920,7 @@ async function tick() {
   } catch (err) {
     if (!state) $('pane').textContent = 'Waiting for the local workspace…';
     $('runtime').textContent = 'Reconnecting…';
+    $('lamp').classList.add('muted');
   }
   clearTimeout(timer);
   timer = setTimeout(tick, state?.jobs.some(active) ? 350 : 5000);

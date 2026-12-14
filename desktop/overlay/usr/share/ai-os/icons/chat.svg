@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2=".74" y2="1">
+      <stop stop-color="#a087ff"/>
+      <stop offset=".24" stop-color="#7851e2"/>
+      <stop offset=".5" stop-color="#ed86cb"/>
+      <stop offset=".76" stop-color="#ff996e"/>
+      <stop offset="1" stop-color="#ffcb9f"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".3" y2="1">
+      <stop stop-color="#ffd5ad"/>
+      <stop offset=".4" stop-color="#f689af"/>
+      <stop offset=".8" stop-color="#9b6cf6"/>
+      <stop offset="1" stop-color="#6649b1"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-32 24 24)">
+    <ellipse cx="24" cy="24" rx="16" ry="12" stroke="url(#metal)" stroke-width="11" fill="none"/>
+    <ellipse cx="24" cy="24" rx="11" ry="7" stroke="url(#rim)" stroke-width="3" fill="none"/>
+    <ellipse cx="24" cy="24" rx="19" ry="15" stroke="url(#rim)" stroke-width="2.5" fill="none"/>
+  </g>
+</svg>

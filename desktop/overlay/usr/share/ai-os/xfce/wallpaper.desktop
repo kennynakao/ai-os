@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AI OS first desktop setup
+Exec=/usr/local/bin/aios-wallpaper
+OnlyShowIn=XFCE;
+NoDisplay=true
+Terminal=false

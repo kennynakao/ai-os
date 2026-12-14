@@ -1,0 +1,18 @@
+[Unit]
+Description=Install bundled Chromium packages on first boot
+After=local-fs.target
+Before=display-manager.service apt-daily.service apt-daily-upgrade.service cloud-final.service
+ConditionPathExists=/opt/ai-os/browser/chromium.deb
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ai-os/browser
+Environment=DEBIAN_FRONTEND=noninteractive
+TimeoutStartSec=10min
+ExecStart=/usr/bin/dpkg --install libminizip1t64.deb chromium-common.deb chromium-sandbox.deb chromium.deb
+ExecStart=/usr/bin/test -x /usr/bin/chromium
+ExecStart=/usr/bin/rm -f libminizip1t64.deb chromium-common.deb chromium-sandbox.deb chromium.deb
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

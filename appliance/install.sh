@@ -11,6 +11,7 @@ if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest/system/__main__.py" ) ]]; then
     exit 1
 fi
 # Stage a fresh copy. Never recursively copy a working tree into /opt.
+command -v chromium >/dev/null || { echo "Install chromium first with apt." >&2; exit 1; }
 stage=$(mktemp -d /opt/ai-os-install.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 python3 -I appliance/image.py --stage "$stage"
@@ -23,6 +24,9 @@ if [[ -d "$dest" ]]; then
 fi
 mv "$stage/opt/ai-os" "$dest"
 install -m 0644 "$stage"/etc/systemd/system/*.service /etc/systemd/system/
+while IFS= read -r -d '' file; do
+    install -D -m "$(stat -c %a "$file")" "$file" "/${file#"$stage"/}"
+done < <(find "$stage/usr" -type f -print0)
 systemctl daemon-reload
 systemctl enable --now ai-os.service
 systemctl --no-pager status ai-os.service

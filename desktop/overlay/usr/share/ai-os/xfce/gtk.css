@@ -1,0 +1,22 @@
+/* The panel keeps the task list accessible while the dock launches applications. */
+.xfce4-panel.background {
+    background-color: rgba(15, 13, 33, 0.94);
+    border: 0;
+    color: #eae8ff;
+}
+.xfce4-panel button {
+    background: transparent;
+    box-shadow: none;
+    color: #eeeaff;
+    border: 0;
+    border-radius: 8px;
+    padding: 2px 6px;
+}
+.xfce4-panel button:hover { background-color: rgba(168, 147, 255, 0.20); }
+.xfce4-panel button:checked { background-color: rgba(154, 126, 240, 0.32); }
+#XfcePanelWindow-2 {
+    background-color: rgba(28, 24, 52, 0.90);
+    border: 1px solid rgba(209, 191, 255, 0.19);
+    border-radius: 18px;
+}
+#XfcePanelWindow-2 button { padding: 3px; border-radius: 14px; }

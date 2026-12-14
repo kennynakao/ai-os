@@ -1,0 +1,28 @@
+#!/bin/sh
+# XFCE names wallpaper keys after the active display, which can change across VMs.
+set -eu
+marker="${XDG_CONFIG_HOME:-"$HOME/.config"}/xfce4/.aios-wallpaper"
+[ ! -f "$marker" ] || exit 0
+channel=xfce4-desktop
+wall=/usr/share/ai-os/backgrounds/sundown.jpg
+put() {
+    xfconf-query -c "$channel" -p "$1" -n -t "$2" -s "$3"
+}
+sleep 1
+put /desktop-icons/style int 0
+put /backdrop/single-workspace-mode bool true
+put /backdrop/single-workspace-number int 0
+# Include generic names for the Xorg modesetting and virtual video drivers.
+monitors=$(
+    printf '%s\n' monitor0 monitorVirtual-1 monitorVirtual-0 monitordefault monitorUnknown-1
+    if command -v xrandr >/dev/null 2>&1; then
+        xrandr --query | awk '$2 == "connected" { print "monitor" $1 }'
+    fi
+    xfconf-query -c "$channel" -l | awk -F / '$2=="backdrop" && $4 ~ /^monitor/ {print $4}'
+)
+for monitor in $(printf '%s\n' "$monitors" | sort -u); do
+    base="/backdrop/screen0/$monitor/workspace0"
+    put "$base/image-style" int 5
+    put "$base/last-image" string "$wall"
+done
+touch "$marker"

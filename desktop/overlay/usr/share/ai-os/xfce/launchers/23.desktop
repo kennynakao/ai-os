@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Text Editor
+Comment=Create or edit text files with Mousepad
+Icon=/usr/share/ai-os/icons/notes.svg
+Exec=mousepad
+Terminal=false
+StartupNotify=false

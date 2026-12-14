@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Terminal
+Comment=Open a terminal
+Icon=/usr/share/ai-os/icons/terminal.svg
+Exec=xfce4-terminal
+Terminal=false
+StartupNotify=false

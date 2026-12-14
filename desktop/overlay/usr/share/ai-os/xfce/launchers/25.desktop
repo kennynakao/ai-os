@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Settings
+Comment=Configure the desktop
+Icon=/usr/share/ai-os/icons/settings.svg
+Exec=xfce4-settings-manager
+Terminal=false
+StartupNotify=false

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Chromium
+Comment=Browse the web
+Icon=/usr/share/ai-os/icons/web.svg
+Exec=/usr/local/bin/aios-open browser
+Terminal=false
+StartupNotify=false

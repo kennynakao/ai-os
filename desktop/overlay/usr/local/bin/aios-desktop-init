@@ -1,0 +1,31 @@
+#!/bin/sh
+# Seed a dedicated new VM user's XFCE profile before its first login.
+set -eu
+source_dir=/usr/share/ai-os/xfce
+config=${XDG_CONFIG_HOME:-"$HOME/.config"}
+dest="$config/xfce4"
+if [ -e "$dest/.aios-installed" ]; then exit 0; fi
+if [ -d "$dest/xfconf/xfce-perchannel-xml" ] || [ -e "$config/gtk-3.0/gtk.css" ]; then
+    echo "AI OS desktop needs a fresh user profile. Existing preferences left intact." >&2
+    exit 1
+fi
+mkdir -p "$dest/xfconf/xfce-perchannel-xml" "$config/autostart" "$config/gtk-3.0" "$dest/panel"
+mkdir -p "$HOME/Desktop" "$HOME/Documents" "$HOME/Downloads" "$HOME/Pictures"
+cp "$source_dir"/channels/*.xml "$dest/xfconf/xfce-perchannel-xml/"
+if [ -d /usr/share/icons/Papirus-Dark ]; then
+    sed -i 's/value="adwaita-xfce"/value="Papirus-Dark"/' "$dest/xfconf/xfce-perchannel-xml/xsettings.xml"
+elif [ ! -d /usr/share/icons/adwaita-xfce ]; then
+    sed -i 's/value="adwaita-xfce"/value="Adwaita"/' "$dest/xfconf/xfce-perchannel-xml/xsettings.xml"
+fi
+cp "$source_dir/wallpaper.desktop" "$config/autostart/aios-wallpaper.desktop"
+cp "$source_dir/gtk.css" "$config/gtk-3.0/gtk.css"
+for id in 20 21 22 23 24 25 26; do
+    directory="$dest/panel/launcher-$id"
+    mkdir -p "$directory"
+    if [ "$id" = 20 ]; then
+        cp /usr/share/applications/aios-chat.desktop "$directory/$id.desktop"
+    else
+        cp "$source_dir/launchers/$id.desktop" "$directory/$id.desktop"
+    fi
+done
+touch "$dest/.aios-installed"

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Start a normal browser window or the AI OS app, respecting the browser sandbox.
+set -eu
+url=http://127.0.0.1:8765/
+for exe in chromium chromium-browser google-chrome-stable google-chrome; do
+    if command -v "$exe" >/dev/null 2>&1; then
+        if [ "${1:-chat}" = browser ]; then
+            exec "$exe" --no-first-run --no-default-browser-check --new-window
+        fi
+        exec "$exe" --no-first-run --no-default-browser-check --app="$url"
+    fi
+done
+if [ "${1:-chat}" = browser ]; then exec xdg-open 'https://www.google.com/'; fi
+exec xdg-open "$url"

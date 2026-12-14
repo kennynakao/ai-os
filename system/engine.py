@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from . import providers
+from . import harnesses, providers
 from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
 from .store import Store, uid
 
@@ -36,7 +36,14 @@ class Engine:
         inventory = self.inventory()
         with self.lock:
             state = self.store.state()
+            modes = {
+                event["job"]: harnesses.BY_NAME.get(event["label"], "direct")
+                for event in state["events"]
+                if event["action"] == "harness"
+            }
             for item in state["jobs"]:
+                if item["kind"] == "chat":
+                    item["harness"] = modes.get(item["id"], "direct")
                 if item["id"] in self.active:
                     worker = self.active[item["id"]]
                     item["progress"] = worker["progress"]
@@ -44,6 +51,7 @@ class Engine:
                         item["review"] = worker["payload"]
             state.update(
                 inventory=inventory,
+                harnesses=harnesses.HARNESSES,
                 cloud_models={k: providers.cloud_model(k) for k in CLOUD},
                 host={
                     "os": platform.system(),
@@ -73,6 +81,8 @@ class Engine:
         if not isinstance(ids, list) or len(ids) > 4:
             raise ValueError("Attach up to four text files.")
         ids = list(dict.fromkeys(checked(v) for v in ids))
+        harness = harnesses.validate(body.get("harness", "direct"), len(ids))
+        key = harness["id"]
         inventory = self.inventory()
         with self.lock:
             if any(w["chat"] == chat for w in self.active.values()):
@@ -83,9 +93,20 @@ class Engine:
             files = [self.store.file(fid) for fid in ids]
             size = len(prompt) + sum(len(f["content"]) for f in files)
             route = decide(body.get("model", "auto"), inventory, prefs, size, bool(files))
+            prepared = None
+            skills = []
+            if key != "direct":
+                if route.model in ("offline", "search"):
+                    raise ValueError(
+                        "This harness needs a chat model. Choose Direct to use File search."
+                    )
+                prepared, skills = harnesses.prepare(
+                    key, prompt, files, remote=route.model in CLOUD
+                )
             job = self.store.new_job(chat, prompt, route.model)
             work = dict(
                 chat=chat,
+                prepared=prepared,
                 prompt=prompt,
                 files=files,
                 partial="",
@@ -98,6 +119,10 @@ class Engine:
             self.store.event(job, "route", route.reason)
             for f in files:
                 self.store.event(job, "read", "Read " + f["name"] + " locally", f["id"])
+            if route.model not in ("search", "offline"):
+                self.store.event(job, "harness", harness["name"])
+                for step in skills:
+                    self.store.event(job, "skill", step)
             self.store.update(job, "running", reason=route.reason)
             if route.model in CLOUD:
                 work["payload"] = self._payload(work, remote=True)
@@ -108,6 +133,8 @@ class Engine:
             return {"id": job, "chat": chat}
 
     def _payload(self, work, remote=False):
+        if work["prepared"] is not None:
+            return work["prepared"]
         prompt, files = work["prompt"], work["files"]
         if not files:
             return prompt
@@ -197,12 +224,12 @@ class Engine:
                 log("received", "Received reply from " + model + ".")
             else:
                 payload = self._payload(work)
-                if (
+                if work["prepared"] is None and (
                     len(work["prompt"]) + sum(len(f["content"]) for f in work["files"])
                     > LOCAL_LIMIT
                 ):
                     log("tool", "Selected matching passages for the local context budget.")
-                history = self.store.history(work["chat"])
+                history = self.store.history(work["chat"]) if work["prepared"] is None else []
                 while (
                     history and sum(len(m["content"]) for m in history) + len(payload) > LOCAL_LIMIT
                 ):

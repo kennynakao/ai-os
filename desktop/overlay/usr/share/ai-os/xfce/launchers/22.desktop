@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Files
+Comment=Browse your home folder with Thunar
+Icon=/usr/share/ai-os/icons/files.svg
+Exec=thunar
+Terminal=false
+StartupNotify=false
