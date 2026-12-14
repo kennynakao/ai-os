@@ -8,8 +8,8 @@
     <property name="panel-1" type="empty">
       <property name="position" type="string" value="p=6;x=0;y=0"/>
       <property name="position-locked" type="bool" value="true"/>
-      <property name="size" type="uint" value="34"/>
-      <property name="icon-size" type="uint" value="20"/>
+      <property name="size" type="uint" value="38"/>
+      <property name="icon-size" type="uint" value="24"/>
       <property name="length" type="uint" value="100"/>
       <property name="plugin-ids" type="array">
         <value type="int" value="1"/>
@@ -42,7 +42,7 @@
   </property>
   <property name="plugins" type="empty">
     <property name="plugin-1" type="string" value="applicationsmenu">
-      <property name="button-icon" type="string" value="/usr/share/ai-os/icons/apple.svg"/>
+      <property name="button-icon" type="string" value="/usr/share/ai-os/icons/mark.svg"/>
       <property name="button-title" type="string" value="AI OS"/>
       <property name="show-button-title" type="bool" value="true"/>
       <property name="show-menu-icons" type="bool" value="true"/>

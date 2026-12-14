@@ -128,6 +128,7 @@ class ViewerTest(unittest.TestCase):
             (self.host, "/viewer.js", None, 200),
             (self.host, "/wallpaper.jpg", None, 200),
             (self.host, "/viewer.css", None, 200),
+            (self.host, "/Manrope.ttf", None, 200),
             (self.host, "/boot", None, 200),
             (self.host, "/icon.svg", None, 200),
             ("example.com", "/boot", None, 403),
@@ -146,6 +147,9 @@ class ViewerTest(unittest.TestCase):
                 with c.getresponse() as response:
                     self.assertEqual(response.status, status)
                     body = response.read()
+                    if path == "/Manrope.ttf":
+                        self.assertEqual(response.getheader("Content-Type"), "font/ttf")
+                        self.assertTrue(body.startswith(b"\x00\x01\x00\x00"))
                     if path == "/wallpaper.jpg":
                         self.assertEqual(response.getheader("Content-Type"), "image/jpeg")
                         self.assertTrue(body.startswith(b"\xff\xd8"))

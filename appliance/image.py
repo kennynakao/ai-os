@@ -78,7 +78,7 @@ def stage(folder, *, image=False, cache=None):
         ("system", {".py"}),
         (
             "web",
-            {".html", ".css", ".js", ".svg", ".png", ".ico", ".webp", ".woff2", ".mjs"},
+            {".html", ".css", ".js", ".svg", ".png", ".ico", ".webp", ".woff2", ".ttf", ".mjs"},
         ),
     ]:
         source = ROOT / area
@@ -112,6 +112,8 @@ def stage(folder, *, image=False, cache=None):
     ):
         if Path("opt/ai-os") / required not in entries:
             raise ValueError(f"Missing {required}")
+    for asset in ("Manrope.ttf", "Manrope-OFL.txt"):
+        entries[Path("usr/share/fonts/truetype/ai-os") / asset] = ROOT / "web" / asset
     for name in ["ai-os.service", "ai-os-venv.service"]:
         entries[UNITS / name] = ROOT / "appliance" / name
     overlay = ROOT / "desktop/overlay"

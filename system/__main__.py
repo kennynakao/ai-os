@@ -21,6 +21,7 @@ STATIC = {
     "/inspector.css": "inspector.css",
     "/icon.svg": "icon.svg",
     "/ring.webp": "ring.webp",
+    "/Manrope.ttf": "Manrope.ttf",
 }
 
 
@@ -31,7 +32,7 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, data, status=200, content_type="application/json"):
         raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
         self.send_response(status)
-        charset = "" if content_type == "image/webp" else "; charset=utf-8"
+        charset = "" if content_type in ("image/webp", "font/ttf") else "; charset=utf-8"
         self.send_header("Content-Type", content_type + charset)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
@@ -66,6 +67,7 @@ class Handler(BaseHTTPRequestHandler):
                         ".css": "text/css",
                         ".svg": "image/svg+xml",
                         ".webp": "image/webp",
+                        ".ttf": "font/ttf",
                     }[f.suffix],
                 )
         if self.headers.get("X-AIOS") != "workspace":

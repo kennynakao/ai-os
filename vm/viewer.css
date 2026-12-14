@@ -1,6 +1,14 @@
+@font-face {
+  font-family: Manrope;
+  src: url("/Manrope.ttf") format("truetype");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
-  font: 14px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font: 450 15px/1.45 Manrope, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   background: #0d1522;
   color: #f1f6ff;
 }

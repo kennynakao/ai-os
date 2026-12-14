@@ -6,7 +6,7 @@ config=${XDG_CONFIG_HOME:-"$HOME/.config"}
 dest="$config/xfce4"
 channels="$dest/xfconf/xfce-perchannel-xml"
 gtk="$config/gtk-3.0"
-version="$dest/.aios-style-v2"
+version="$dest/.aios-style-v4"
 
 # Only upgrade values from the old AI OS profile, before xfconfd starts.
 # Avoid reserializing the user's other settings or following linked files.
@@ -19,12 +19,43 @@ refresh_appearance() {
         else
             digest=$(shasum -a 256 < "$css")
         fi
-        if [ "${digest%% *}" = "$old" ]; then
+        previous=292061e0c0cea4ac8fbb8ffbebd5d158cc49ca238533b315dad3814e250cfc08
+        if [ "${digest%% *}" = "$old" ] || [ "${digest%% *}" = "$previous" ]; then
             cp "$source_dir/gtk.css" "$css"
             seed_dark_settings
         fi
     fi
 
+    panel="$channels/xfce4-panel.xml"
+    if [ -f "$panel" ] && [ ! -L "$panel" ]; then
+        tmp=$(mktemp "$panel.XXXXXX")
+        sed '
+        /^[[:space:]]*<property name="panel-1" type="empty">[[:space:]]*$/,/<\/property>/ {
+            s/name="size" type="uint" value="34"/name="size" type="uint" value="38"/
+            s/name="icon-size" type="uint" value="20"/name="icon-size" type="uint" value="24"/
+        }
+        /name="plugin-1" type="string" value="applicationsmenu"/,/<\/property>/ {
+            /name="button-icon"/ {
+                s|value="/usr/share/ai-os/icons/apple\.svg"|value="/usr/share/ai-os/icons/mark.svg"|
+                s|value="/usr/share/ai-os/icons/chat\.svg"|value="/usr/share/ai-os/icons/mark.svg"|
+            }
+        }
+' "$panel" > "$tmp"
+        if cmp -s "$tmp" "$panel"; then rm "$tmp"; else mv "$tmp" "$panel"; fi
+    fi
+    # Update only the default UI and title fonts, preserving custom sizes and families.
+    for file in "$channels/xsettings.xml" "$channels/xfwm4.xml"; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        tmp=$(mktemp "$file.XXXXXX")
+        sed '
+        s/name="FontName" type="string" value="Sans 10"/name="FontName" type="string" value="Manrope 11"/
+        s/name="title_font" type="string" value="Sans Bold 10"/name="title_font" type="string" value="Manrope Bold 11"/
+        ' "$file" > "$tmp"
+        if cmp -s "$tmp" "$file"; then rm "$tmp"; else mv "$tmp" "$file"; fi
+    done
+}
+
+refresh_legacy_panel() {
     panel="$channels/xfce4-panel.xml"
     if [ -f "$panel" ] && [ ! -L "$panel" ]; then
         tmp=$(mktemp "$panel.XXXXXX")
@@ -65,18 +96,6 @@ seed_dark_settings() {
 }
 
 refresh_launchers() {
-    # Only touch the stock AI OS icon. A user-selected replacement stays put.
-    panel="$channels/xfce4-panel.xml"
-    stamp="$dest/.aios-menu-v3"
-    if [ ! -e "$stamp" ] && [ ! -L "$stamp" ] && [ -f "$panel" ] && [ ! -L "$panel" ]; then
-        tmp=$(mktemp "$panel.XXXXXX")
-        sed '/name="plugin-1" type="string" value="applicationsmenu"/,/<\/property>/ {
-          /name="button-icon"/s|/usr/share/ai-os/icons/chat.svg|/usr/share/ai-os/icons/apple.svg|
-        }' "$panel" > "$tmp"
-        if cmp -s "$tmp" "$panel"; then rm "$tmp"; else mv "$tmp" "$panel"; fi
-        touch "$stamp"
-    fi
-
     # Re-evaluate the installed browser on every login. A guest may also be
     # started without its Chrome disk. Never replace custom launcher entries.
     entry="$dest/panel/launcher-21/21.desktop"
@@ -92,6 +111,7 @@ refresh_launchers() {
 
 if [ -e "$dest/.aios-installed" ]; then
     if [ ! -e "$version" ] && [ ! -L "$dest" ] && [ ! -L "$dest/xfconf" ] && [ ! -L "$channels" ]; then
+        [ -e "$dest/.aios-style-v2" ] || refresh_legacy_panel
         refresh_appearance
         [ -L "$version" ] || touch "$version"
     fi

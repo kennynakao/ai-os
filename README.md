@@ -2,7 +2,7 @@
 
 AI OS is a Linux desktop preview with local AI chat, an installed-model picker, four built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
 
-**[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.0)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
+**[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
 ## Choose a launcher
 

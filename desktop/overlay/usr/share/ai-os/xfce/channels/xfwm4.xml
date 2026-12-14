@@ -4,7 +4,7 @@
     <property name="theme" type="string" value="Default"/>
     <property name="button_layout" type="string" value="CHM|"/>
     <property name="title_alignment" type="string" value="center"/>
-    <property name="title_font" type="string" value="Sans Bold 10"/>
+    <property name="title_font" type="string" value="Manrope Bold 11"/>
     <property name="use_compositing" type="bool" value="false"/>
     <property name="box_resize" type="bool" value="true"/>
     <property name="workspace_count" type="int" value="1"/>

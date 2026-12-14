@@ -1,3 +1,11 @@
+@font-face {
+  font-family: Manrope;
+  src: url("/Manrope.ttf") format("truetype");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -15,7 +23,8 @@
   --rail: 62px;
   --reading: 960px;
   font:
-    14px -apple-system,
+    450 15px Manrope,
+    -apple-system,
     BlinkMacSystemFont,
     'Segoe UI',
     system-ui,

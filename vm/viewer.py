@@ -21,6 +21,7 @@ GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 FILES = {
     "/": (HERE / "viewer.html", "text/html"),
     "/icon.svg": (HERE.parent / "web/icon.svg", "image/svg+xml"),
+    "/Manrope.ttf": (HERE.parent / "web/Manrope.ttf", "font/ttf"),
     "/wallpaper.jpg": (
         HERE.parent / "desktop/overlay/usr/share/ai-os/backgrounds/sundown.jpg", "image/jpeg"
     ),
@@ -164,7 +165,7 @@ class Viewer(BaseHTTPRequestHandler):
         self.send_response(200)
         if self.path == "/boot" and hasattr(self.server, "display_info"):
             self.send_header("X-Desktop", self.server.display_info)
-        charset = "" if mime.startswith("image/") else "; charset=utf-8"
+        charset = "" if mime.startswith(("image/", "font/")) else "; charset=utf-8"
         self.send_header("Content-Type", mime + charset)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")

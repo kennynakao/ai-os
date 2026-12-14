@@ -31,6 +31,7 @@ class DriveRuntimeTests(unittest.TestCase):
                        self.root / "system", self.root / "web", self.root / "vm/guest"):
             folder.mkdir(parents=True)
         for file in (exe, exe.with_name("qemu-img"), remote / "novnc.js",
+                     self.root / "web/Manrope.ttf", self.root / "web/Manrope-OFL.txt",
                      self.root / "vm/init.sh", *(vm / "boot" / name for name in run.BOOT_FILES)):
             file.touch()
         for module in (kernel, run):
@@ -120,4 +121,6 @@ class DriveRuntimeTests(unittest.TestCase):
         modes = {call.args[1]: call.args[2] for call in entries.call_args_list}
         self.assertEqual(modes["aios/usr/local/bin/ai-start"], 0o100755)
         self.assertEqual(modes["aios/opt/ai-os/system/engine.py"], 0o100644)
+        for asset in ("Manrope.ttf", "Manrope-OFL.txt"):
+            self.assertEqual(modes["aios/usr/share/fonts/truetype/ai-os/" + asset], 0o100644)
         self.assertFalse(any("._" in path or ".DS_Store" in path for path in modes))

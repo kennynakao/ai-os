@@ -23,7 +23,9 @@
 }
 .xfce4-panel button:hover { background-color: #27384c; }
 .xfce4-panel button:checked { background-color: #304a66; }
-.xfce4-panel .applicationsmenu button { font-weight: bold; }
+/* Keep labels legible even when the Linux display is scaled down. */
+#XfcePanelWindow-1 button label { font-size: 1.07em; font-weight: 600; }
+#XfcePanelWindow-1 .applicationsmenu button label { font-weight: 800; }
 .xfce4-panel .clock-button { color: #cddff2; }
 #XfcePanelWindow-2 {
     background: #152233;

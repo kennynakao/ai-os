@@ -56,6 +56,10 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("aios/opt/ai-os/system/harnesses.py", files)
         self.assertIn("aios/opt/ai-os/web/app.js", files)
         self.assertIn("aios/opt/ai-os/web/ring.webp", files)
+        self.assertIn("aios/usr/share/ai-os/icons/mark.svg", files)
+        self.assertIn("aios/usr/share/fonts/truetype/ai-os/Manrope-OFL.txt", files)
+        self.assertEqual(files["aios/usr/share/fonts/truetype/ai-os/Manrope.ttf"],
+                         files["aios/opt/ai-os/web/Manrope.ttf"])
         self.assertFalse(
             any(
                 ".runtime" in name or ".venv" in name or name.startswith("media/") for name in files

@@ -108,9 +108,11 @@ def build(bootstrap, output_dir=None):
     for src in overlay.rglob("*"):
         if src.is_file():
             sections["aios/" + str(src.relative_to(overlay))] = src
+    for asset in ("Manrope.ttf", "Manrope-OFL.txt"):
+        sections["aios/usr/share/fonts/truetype/ai-os/" + asset] = ROOT / "web" / asset
     for name in ["system", "web"]:
         for src in (ROOT / name).iterdir():
-            if src.suffix in (".py", ".js", ".html", ".css", ".svg", ".webp"):
+            if src.suffix in (".py", ".js", ".html", ".css", ".svg", ".webp", ".ttf"):
                 sections["aios/opt/ai-os/" + name + "/" + src.name] = src
     if bootstrap:
         cache = VM / "pkgs"
