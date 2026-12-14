@@ -54,6 +54,19 @@ class CompanionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 aios.require_free(other.getsockname()[1])
 
+    @unittest.skipUnless(os.name == "posix", "POSIX socket semantics")
+    def test_restart_after_serving_request(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            listener.listen(1)
+            with socket.create_connection(listener.getsockname(), timeout=2) as client:
+                connection, _ = listener.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b"")
+        aios.require_free(port)
+
     def test_reuse_workspace(self):
         with (
             patch.object(aios, "health", return_value=True),

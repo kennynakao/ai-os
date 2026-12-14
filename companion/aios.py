@@ -72,6 +72,10 @@ def health(number):
 
 def require_free(number):
     with socket.socket() as check:
+        # Match the HTTP server's bind behavior after a quick stop and restart.
+        # On Windows SO_REUSEADDR could allow binding to an active listener.
+        if os.name == "posix":
+            check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             check.bind((LOOPBACK, number))
         except OSError as exc:
