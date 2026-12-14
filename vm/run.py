@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Boot the AI OS Linux desktop and expose its display on this Mac only."""
+
+import argparse
+import fcntl
+import os
+import re
+import signal
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+
+import kernel
+import viewer
+
+ROOT = kernel.ROOT
+VM = kernel.VM
+QEMU = ROOT / ".runtime/qemu"
+EXE = QEMU / "bin/qemu-system-aarch64"
+URL = "http://127.0.0.1:8790/"
+LOG = VM / "console.log"
+READY = VM / "guest-ready"
+
+
+def command(host_model):
+    append = "console=tty0 console=ttyAMA0 rdinit=/aios-init loglevel=4 panic=1"
+    if host_model:
+        append += " aios.hostmodel=1"
+    # Relative paths avoid escaping a checkout name containing a comma in -drive.
+    return [
+        str(EXE),
+        "-L",
+        str(QEMU / "share/qemu"),
+        "-M",
+        "virt",
+        "-accel",
+        "tcg,thread=multi",
+        "-cpu",
+        "cortex-a72",
+        "-smp",
+        "3",
+        "-m",
+        "2560",
+        "-no-reboot",
+        "-kernel",
+        "boot/vmlinuz-virt",
+        "-initrd",
+        "boot/ai-initramfs",
+        "-append",
+        append,
+        "-drive",
+        "if=none,id=root,format=raw,file=workspace.raw,discard=unmap",
+        "-device",
+        "virtio-blk-pci,drive=root,serial=AIOS-system",
+        "-drive",
+        "if=none,id=modules,format=raw,file=boot/modloop-virt,readonly=on",
+        "-device",
+        "virtio-blk-pci,drive=modules,serial=AIOS-modules",
+        "-device",
+        "virtio-gpu-pci,xres=1280,yres=800",
+        "-device",
+        "qemu-xhci",
+        "-device",
+        "usb-kbd",
+        "-device",
+        "usb-tablet",
+        "-device",
+        "virtio-rng-pci",
+        "-netdev",
+        "user,id=lan",
+        "-device",
+        "virtio-net-pci,netdev=lan,romfile=",
+        "-chardev",
+        "socket,path=shutdown.sock,server=on,wait=off,id=power",
+        "-device",
+        "virtio-serial-pci",
+        "-device",
+        "virtserialport,chardev=power,name=aios.shutdown",
+        "-display",
+        "none",
+        "-vnc",
+        "127.0.0.1:5",
+        "-serial",
+        "file:console.log",
+        "-monitor",
+        "stdio",
+    ]
+
+
+def setup():
+    first = not READY.is_file() or not (VM / "workspace.raw").is_file()
+    if first and shutil.disk_usage(VM).free < 3 * 1024**3:
+        raise SystemExit("Leave at least 3 GiB free for the initial Linux installation.")
+    for path, script in [
+        (EXE, "setup-qemu.sh"),
+        (viewer.RUNTIME / "novnc.js", "setup-viewer.sh"),
+        (VM / "mke2fs", "setup-disk.sh"),
+    ]:
+        if not path.is_file():
+            subprocess.run([str(ROOT / "vm" / script)], check=True)
+    if first:
+        args = [sys.executable, "-B", str(ROOT / "vm/packages.py")]
+        subprocess.run(args, check=True)
+    if first or not all(
+        (kernel.BOOT / name).exists() for name in ["vmlinuz-virt", "modloop-virt", "initramfs-virt"]
+    ):
+        kernel.fetch()
+    kernel.disk()
+    kernel.build(first)
+
+
+def shutdown(vm):
+    print("Closing the virtual machine. Waiting for Linux to sync the disk…")
+    try:
+        try:
+            with socket.socket(socket.AF_UNIX) as channel:
+                channel.settimeout(3)
+                channel.connect(str(VM / "shutdown.sock"))
+                channel.sendall(b"poweroff\n")
+                vm.wait(timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            vm.stdin.write(b"sendkey ctrl-alt-delete\n")
+            vm.stdin.flush()
+            vm.wait(timeout=15)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        print("Linux did not shut down. Ending the emulator.")
+        vm.stdin.write(b"quit\n")
+        vm.stdin.flush()
+        vm.wait(timeout=8)
+    except BrokenPipeError:
+        pass
+
+
+def stage_from_log(line):
+    # Send a fixed label or counts only. Do not forward arbitrary console output.
+    progress = re.search(r"\( *(\d+)/(\d+)\) Installing", line)
+    if progress:
+        return f"Installing Linux packages · {progress[1]} of {progress[2]}"
+    if "Executing " in line and ".trigger" in line:
+        return "Finishing installation…"
+    for token, stage in [
+        ("Alpine Linux starting", "Starting Alpine Linux…"),
+        ("Preparing first boot", "Preparing first boot…"),
+        ("Starting desktop", "Starting desktop services…"),
+        ("Xorg ready", "Opening the Xfce desktop…"),
+        ("Shell ready", "ready"),
+        ("boot stopped", "Boot stopped. See the launcher window for details."),
+    ]:
+        if "[AI OS] " + token in line:
+            return stage
+    return None
+
+
+def launch(no_browser, host_model):
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((viewer.HOST, 5905))
+    with viewer.ThreadingHTTPServer((viewer.HOST, 8790), viewer.Viewer) as server:
+        server.rfb_port = 5905
+        server.stage = "Starting the Linux kernel…"
+        LOG.write_text("")
+        with subprocess.Popen(
+            command(host_model),
+            cwd=VM,
+            start_new_session=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+        ) as vm:
+            try:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                print(f"Linux is booting. Desktop at {URL}   Press Ctrl+C here to stop.")
+                if not no_browser:
+                    webbrowser.open(URL)
+                with LOG.open(errors="replace") as stream:
+                    while vm.poll() is None:
+                        for line in stream.readlines():
+                            status = stage_from_log(line)
+                            if status:
+                                server.stage = status
+                            if "[AI OS]" in line:
+                                print(line.strip())
+                            if "[AI OS] Xorg ready" in line:
+                                READY.touch()
+                        time.sleep(0.5)
+                if vm.returncode or not READY.exists():
+                    raise SystemExit(f"Linux stopped. Check {LOG}")
+            finally:
+                if vm.poll() is None:
+                    shutdown(vm)
+                server.shutdown()
+
+
+def main():
+    os.umask(0o077)
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--no-browser", action="store_true", help="Print the display URL only")
+    cli.add_argument(
+        "--prepare", action="store_true", help="Prepare boot files without starting the VM"
+    )
+    cli.add_argument("--no-host-model", action="store_true", help="Skip the local Ollama relay")
+    args = cli.parse_args()
+    VM.mkdir(parents=True, exist_ok=True)
+    with (VM / "machine.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"AI OS is already running. Check its native window or {URL}")
+            if not args.no_browser and not args.prepare:
+                webbrowser.open(URL)
+            return
+        setup()
+        if not args.prepare:
+            if not args.no_host_model and (ROOT / ".runtime/ollama/ollama").is_file():
+                subprocess.run([str(ROOT / "scripts/local-ollama.sh"), "start"], cwd=ROOT)
+            launch(args.no_browser, not args.no_host_model)
+
+
+if __name__ == "__main__":
+
+    def interrupt(*_):
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGTERM, interrupt)
+    signal.signal(signal.SIGHUP, interrupt)
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

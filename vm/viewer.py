@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Loopback-only noVNC viewer for QEMU. The only backend is local TCP port 5905."""
+
+import argparse
+import base64
+import contextlib
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import socket
+import struct
+import threading
+
+HERE = Path(__file__).resolve().parent
+RUNTIME = HERE.parent / ".runtime" / "remote"
+HOST = "127.0.0.1"
+GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+FILES = {
+    "/": (HERE / "viewer.html", "text/html"),
+    "/icon.svg": (HERE.parent / "web/icon.svg", "image/svg+xml"),
+    "/viewer.css": (HERE / "viewer.css", "text/css"),
+    "/viewer.js": (HERE / "viewer.js", "text/javascript"),
+    "/novnc.js": (RUNTIME / "novnc.js", "text/javascript"),
+    "/novnc-LICENSE.txt": (RUNTIME / "novnc-LICENSE.txt", "text/plain"),
+    "/novnc-AUTHORS": (RUNTIME / "novnc-AUTHORS", "text/plain"),
+}
+
+
+def frame(data, opcode=2):
+    size = len(data)
+    if size < 126:
+        return bytes([0x80 | opcode, size]) + data
+    return struct.pack("!BBH", 0x80 | opcode, 126, size) + data
+
+
+def receive(source):
+    """Read a masked browser frame, including fragmented binary data."""
+
+    def read(size):
+        buf = source.read(size)
+        if len(buf) != size:
+            raise EOFError
+        return buf
+
+    first, second = read(2)
+    opcode = first & 0x0F
+    size = second & 127
+    final = bool(first & 128)
+    if (first & 0x70) or not second & 128 or opcode not in (0, 2, 8, 9, 10):
+        raise ValueError("Invalid frame")
+    if opcode >= 8 and (not final or size > 125):
+        raise ValueError("Invalid control frame")
+    if size in (126, 127):
+        size = int.from_bytes(read(2 if size == 126 else 8), "big")
+    if size > 1024 * 1024:
+        raise ValueError("Oversized input")
+    mask = read(4)
+    return opcode, final, bytes(b ^ mask[i % 4] for i, b in enumerate(read(size)))
+
+
+def bridge(source, client, backend):
+    """Forward the RFB byte stream in order. A closed side always unblocks its peer."""
+    writer = threading.Lock()
+
+    def send(data, opcode=2):
+        with writer:
+            client.sendall(frame(data, opcode))
+
+    def output():
+        try:
+            while True:
+                chunk = backend.recv(32768)
+                if not chunk:
+                    break
+                send(chunk)
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                client.shutdown(socket.SHUT_RDWR)
+
+    worker = threading.Thread(target=output, daemon=True)
+    worker.start()
+    continuation = False
+    try:
+        while True:
+            opcode, final, data = receive(source)
+            if opcode == 8:
+                send(b"", 8)
+                break
+            if opcode == 9:
+                send(data, 10)
+            elif opcode in (0, 2):
+                if continuation != (opcode == 0):
+                    raise ValueError("Unexpected continuation")
+                continuation = not final
+                backend.sendall(data)
+    except (OSError, EOFError, ValueError):
+        pass
+    finally:
+        for stream in (backend, client):
+            with contextlib.suppress(OSError):
+                stream.shutdown(socket.SHUT_RDWR)
+        worker.join(timeout=1)
+
+
+class Viewer(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.close_connection = True
+        port = self.server.server_port
+        host = self.headers.get("Host")
+        if self.headers.get_all("Host") != [host] or host not in (
+            f"127.0.0.1:{port}",
+            f"localhost:{port}",
+        ):
+            return self.send_error(403)
+        if self.path == "/rfb":
+            return self.upgrade(host)
+        if self.path == "/boot":
+            mime = "text/plain"
+            body = getattr(self.server, "stage", "ready").encode()
+        elif self.path in FILES:
+            path, mime = FILES[self.path]
+            body = path.read_bytes()
+        else:
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline'; object-src 'none'; "
+            f"frame-ancestors 'none'; base-uri 'none'; connect-src 'self' ws://{host}",
+        )
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def upgrade(self, host):
+        # Raw VNC is never web-exposed without validating the page's exact origin.
+        if self.headers.get_all("Origin") != ["http://" + host]:
+            return self.send_error(403)
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        try:
+            if len(base64.b64decode(key, validate=True)) != 16:
+                raise ValueError
+        except ValueError:
+            return self.send_error(400)
+        if (
+            self.headers.get("Upgrade", "").lower() != "websocket"
+            or "upgrade"
+            not in [v.strip().lower() for v in self.headers.get("Connection", "").split(",")]
+            or self.headers.get("Sec-WebSocket-Version") != "13"
+            or self.headers.get("Sec-WebSocket-Protocol") != "binary"
+        ):
+            return self.send_error(400)
+        try:
+            backend = socket.create_connection((HOST, self.server.rfb_port), timeout=3)
+        except OSError:
+            return self.send_error(503, "Waiting for QEMU")
+        with backend:
+            backend.settimeout(None)
+            for stream in (self.connection, backend):
+                stream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            accept = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest())
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept.decode("ascii"))
+            self.send_header("Sec-WebSocket-Protocol", "binary")
+            self.end_headers()
+            bridge(self.rfile, self.connection, backend)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--port", type=int, default=8790, help="Local browser port")
+    cli.add_argument("--vnc-port", type=int, default=5905, help="Local QEMU RFB port")
+    args = cli.parse_args()
+    if not (RUNTIME / "novnc.js").is_file():
+        cli.error("Run ./vm/setup-viewer.sh to prepare the local noVNC client.")
+    with ThreadingHTTPServer((HOST, args.port), Viewer) as server:
+        server.rfb_port = args.vnc_port
+        print(f"AI OS desktop at http://{HOST}:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

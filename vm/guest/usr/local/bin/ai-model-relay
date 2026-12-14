@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Make Ollama running on the Mac available to apps in the QEMU guest."""
+import select
+import socket
+from socketserver import BaseRequestHandler, ThreadingTCPServer
+
+
+class Relay(BaseRequestHandler):
+    def handle(self):
+        try:
+            # SLIRP exposes host loopback on this guest-only gateway address.
+            with socket.create_connection(("10.0.2.2", 11434), timeout=2) as upstream:
+                upstream.settimeout(300)
+                pair = [self.request, upstream]
+                while True:
+                    ready, _, _ = select.select(pair, [], [], 310)
+                    if not ready:
+                        return
+                    for source in ready:
+                        data = source.recv(65536)
+                        if not data:
+                            return
+                        pair[1 - pair.index(source)].sendall(data)
+        except OSError:
+            return
+
+
+ThreadingTCPServer.allow_reuse_address = True
+with ThreadingTCPServer(("127.0.0.1", 11434), Relay) as server:
+    server.serve_forever()

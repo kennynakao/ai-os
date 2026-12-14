@@ -1,12 +1,15 @@
 on run
-    set localChoice to "Open AI OS on this Mac"
+    set desktopChoice to "Open the Linux desktop"
+    set localChoice to "Open AI OS Chat on this Mac"
     set shellChoice to "Open the local Python environment"
     set piChoice to "Connect to a Raspberry Pi"
-    set picked to choose from list {localChoice, shellChoice, piChoice} with title "AI OS" with prompt "Choose a workspace or open a terminal." default items {localChoice} OK button name "Open" cancel button name "Cancel"
+    set picked to choose from list {desktopChoice, localChoice, shellChoice, piChoice} with title "AI OS" with prompt "Choose a workspace or open a terminal." default items {desktopChoice} OK button name "Open" cancel button name "Cancel"
     if picked is false then return
     set appPath to POSIX path of (path to me)
     set basePath to do shell script "/usr/bin/dirname " & quoted form of appPath
-    if item 1 of picked is piChoice then
+    if item 1 of picked is desktopChoice then
+        set job to basePath & "/../Desktop.command"
+    else if item 1 of picked is piChoice then
         set job to basePath & "/Connect.command"
     else if item 1 of picked is shellChoice then
         set job to basePath & "/../Environment.command"

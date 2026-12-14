@@ -1,0 +1,40 @@
+#!/bin/sh
+# Let Xorg own its virtual terminal. Desktop apps always run as the guest user.
+export PATH=/usr/local/bin:/usr/local/sbin:/sbin:/usr/sbin:/bin:/usr/bin
+touch /home/ai/.Xauthority
+chown ai:ai /home/ai/.Xauthority
+chmod 600 /home/ai/.Xauthority
+cookie="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+su - ai -c "xauth add :0 . $cookie" || exit 1
+/usr/bin/Xorg :0 -nolisten tcp -extension GLX -auth /home/ai/.Xauthority -noreset vt1 >/var/log/display.log 2>&1 &
+xpid=$!
+ready=0
+for n in $(seq 1 60); do
+    kill -0 "$xpid" 2>/dev/null || break
+    if [ -S /tmp/.X11-unix/X0 ] && su - ai -c 'DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority" xset q' >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep .5
+done
+if [ "$ready" = 1 ]; then
+    echo '[AI OS] Xorg ready'
+    su - ai -c '/usr/local/bin/ai-start' > /var/log/desktop.log 2>&1 &
+    login=$!
+    for n in $(seq 1 120); do
+        if pidof xfce4-panel >/dev/null && pidof xfdesktop >/dev/null; then
+            sleep 2
+            echo '[AI OS] Shell ready'
+            break
+        fi
+        kill -0 "$login" 2>/dev/null || break
+        sleep 1
+    done
+    wait "$login"
+    kill "$xpid" 2>/dev/null || :
+    tail -n 20 /var/log/desktop.log
+else
+    kill "$xpid" 2>/dev/null || :
+    tail -n 15 /var/log/display.log
+fi
+sleep 6

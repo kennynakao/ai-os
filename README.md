@@ -1,12 +1,14 @@
 # AI OS
 
-A local-first AI workspace for a laptop or a Raspberry Pi. This first build runs the same Python service and browser interface on both. The Pi image uses Raspberry Pi OS Lite 64-bit and starts the service on boot. The laptop version runs directly in a project virtual environment.
+AI OS is a Linux desktop preview with local AI chat, an installed-model picker, four built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
 
-**[Download the preview](https://github.com/kennynakao/ai-os/releases/tag/v0.1.0)** · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
+**[Download the preview](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0)** · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
 ## Run it on a Mac
 
-Python 3.9+ is required. From the checkout, double-click **Start.command**. The first start creates the virtual environment. Keep the terminal open and visit [AI OS](http://127.0.0.1:8765/). Press Control+C in that terminal to stop the workspace.
+For the Linux desktop, double-click **Desktop.command** on an Apple silicon Mac with macOS 26, Python 3.9+ and the Apple command line tools. Allow time to download the runtime and install packages on first use. Open [the Linux display](http://127.0.0.1:8790/) to use desktop apps. The VM keeps its own files and chats across reboots.
+
+For just the Mac chat, double-click **Start.command**. The first start creates the virtual environment. Keep the terminal open and visit [AI OS](http://127.0.0.1:8765/). Press Control+C in that terminal to stop the workspace.
 
 For a fresh Apple Silicon checkout without a model server, install the project-local Ollama runtime and a small Qwen model once. The runtime, model weights and database stay out of Git.
 
@@ -22,14 +24,15 @@ On another laptop run `python3 companion/aios.py start`. You can use file search
 ## Try a task
 
 1. Start a new chat. Choose **Auto** or an installed model. **Library** shows which models are installed or loaded. Download an additional model only if the host has space for it.
-2. Attach a short text file. Ask a question. Switch to **File search** for a deterministic list of related passages with line numbers.
-3. Choose **View activity** or open **Activity** with Command+J or Control+J inside the workspace. Inspect the router decision, file reads, model call, outcome and local save. You can stop pending work.
-4. Open **Data map** and select the file to see its saved copy, preview and recorded access history. Follow a task back to the chat. Deleting the copy preserves previous answers and recorded metadata. Deleting a conversation removes its task records.
-5. Switch streaming off in **Settings**. The next answer appears on completion. Job updates stay visible.
+2. Click **Direct** beside the model picker. See the ordered skills and required inputs for each harness. Choose **Editor** to revise a draft in the composer, **Research** to find and label excerpts from a file, or **Compare** to balance evidence across two to four files. **Direct** handles open-ended questions.
+3. Attach a short text file. Ask a question. Switch to **File search** for a deterministic list of related passages with line numbers.
+4. Choose **View activity** or open **Activity** with Command+J or Control+J inside the workspace. Inspect the router decision, file reads, model call, outcome and local save. You can stop pending work.
+5. Open **Data map** and select the file to see its saved copy, preview and recorded access history. Follow a task back to the chat. Deleting the copy preserves previous answers and recorded metadata. Deleting a conversation removes its task records.
+6. Switch streaming off in **Settings**. The next answer appears on completion. Job updates stay visible.
 
 ## Raspberry Pi 4 and 5
 
-Use [the image and setup instructions](docs/raspberry-pi.md) to provision a headless board. The image does not contain a preset password, cloud API keys, personal data or model weights. File search runs immediately. Install Ollama separately on the Pi for generative local chat.
+Use [the image and setup instructions](docs/raspberry-pi.md) to set up a board with a monitor, keyboard and mouse. Open AI OS Chat from the application menu. The image does not contain a preset password, cloud API keys, personal data or model weights. File search runs immediately. Install Ollama separately on the Pi for generative local chat.
 
 Once SSH is ready, use **companion/Connect.command**, or use these commands from the laptop in separate terminals. Replace the SSH destination with your own.
 
@@ -59,9 +62,10 @@ Use this preview on a trusted single-user device. The service binds to loopback 
 ```sh
 python3 -m unittest discover -s tests -v
 node --check web/app.js
+python3 vm/viewer.test.py
 python3 companion/aios.py start --no-browser
 ```
 
 The service uses Python's standard library. The UI uses local assets without a frontend build step. Tests use isolated databases and simulated providers, so they do not bill cloud accounts. The [Pi image builder](appliance/image.py) and optional [GitHub Actions template](docs/workflows/pi-image.yml) rebuild the appliance from the pinned upstream image.
 
-The system is a developer preview. Verify on the target Pi before depending on the hardware path. The Mac setup uses a Python virtual environment for dependencies and does not emulate a Pi CPU or Linux kernel.
+The system is a developer preview. Verify on the target Pi before depending on the hardware path. The Mac virtual machine uses a generic ARM64 board. Its boot test does not verify Pi firmware, graphics or hardware.

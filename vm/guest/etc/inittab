@@ -1,0 +1,5 @@
+::sysinit:/usr/local/sbin/ai-boot
+::respawn:/usr/local/sbin/ai-session
+::ctrlaltdel:/sbin/poweroff
+::shutdown:/bin/sync
+::shutdown:/bin/umount -a -r

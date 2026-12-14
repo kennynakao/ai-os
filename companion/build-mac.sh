@@ -10,5 +10,6 @@ fi
 if /usr/bin/xattr -p com.apple.FinderInfo 'AI OS.app' >/dev/null 2>&1; then
   /usr/bin/xattr -d com.apple.FinderInfo 'AI OS.app'
 fi
+/usr/bin/codesign --force --sign - "AI OS.app"
 /usr/bin/codesign --verify --strict 'AI OS.app'
 printf 'Launcher ready. Keep %s/AI OS.app in this folder.\n' "$PWD"

@@ -1,0 +1,52 @@
+#!/bin/sh
+export PATH=/usr/local/bin:/usr/local/sbin:/sbin:/usr/sbin:/bin:/usr/bin
+hostname ai-os
+printf '127.0.0.1 localhost ai-os\n::1 localhost\n' > /etc/hosts
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mkdir -m 1777 /tmp/.ICE-unix /tmp/.X11-unix
+mkdir -p /dev/pts /dev/shm /run/dbus /run/user
+mount -t devpts -o gid=5,mode=620 devpts /dev/pts
+mount -t tmpfs -o mode=1777 tmpfs /dev/shm
+ln -sf /proc/self/fd /dev/fd
+for mod in virtio_gpu virtio_net virtio_input virtio_rng xhci_pci usbhid hid_generic unix ipv6; do
+    modprobe "$mod" 2>/dev/null || :
+done
+udevd --daemon
+udevadm trigger --action=add
+udevadm settle --timeout=10
+# A named virtio channel lets the Mac request a clean shutdown even while X11 owns the keyboard.
+for port in /sys/class/virtio-ports/*; do
+    [ -r "$port/name" ] || continue
+    [ "$(cat "$port/name")" = aios.shutdown ] || continue
+    (
+        while :; do
+            if read -r action < "/dev/${port##*/}" && [ "$action" = poweroff ]; then
+                sync
+                /sbin/poweroff
+                exit
+            fi
+            sleep 1
+        done
+    ) &
+done
+dbus-uuidgen --ensure
+dbus-daemon --system --fork
+ip link set lo up
+if ip link show eth0 >/dev/null 2>&1; then
+    ip link set eth0 up
+    udhcpc -i eth0 -b -t 3 -T 2 >/var/log/network.log 2>&1 &
+fi
+if ! id ai >/dev/null 2>&1; then
+    adduser -D -s /bin/bash ai
+    for group in video input audio netdev; do addgroup ai "$group" 2>/dev/null || :; done
+fi
+uid=$(id -u ai)
+mkdir -p /run/user/"$uid"
+chown ai:ai /run/user/"$uid"
+chmod 700 /run/user/"$uid"
+su - ai -c '/usr/local/bin/aios-desktop-init'
+if [ ! -x /opt/ai-os/.venv/bin/python ]; then
+    python3 -m venv --without-pip /opt/ai-os/.venv
+fi
+echo "[AI OS] Linux graphics, input and session services ready"

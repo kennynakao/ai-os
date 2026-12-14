@@ -1,0 +1,26 @@
+#!/bin/sh
+export DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority"
+export XDG_RUNTIME_DIR="/run/user/$(id -u)" XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=xfce
+export LANG=C.UTF-8 XDG_DATA_DIRS=/usr/local/share:/usr/share
+export AIOS_HOME="$HOME/.local/share/ai-os"
+export GDK_BACKEND=x11 GDK_GL=disable GALLIUM_DRIVER=softpipe
+export CHROMIUM_USER_FLAGS="--disable-gpu --disable-background-networking --disable-default-apps --renderer-process-limit=3"
+# Migrate the original emulation profile once, leaving later user preferences alone.
+config="$HOME/.config/xfce4"
+wm="$config/xfconf/xfce-perchannel-xml/xfwm4.xml"
+if [ -f "$wm" ] && [ ! -e "$config/.aios-vm-settings" ]; then
+    sed -i 's/name="use_compositing" type="bool" value="true"/name="use_compositing" type="bool" value="false"/' "$wm"
+    touch "$config/.aios-vm-settings"
+fi
+if grep -qw 'aios.hostmodel=1' /proc/cmdline; then
+    /usr/local/bin/ai-model-relay >"$HOME/model-relay.log" 2>&1 &
+    relay=$!
+fi
+cd /opt/ai-os
+.venv/bin/python -B -m system --port 8765 >"$HOME/ai-os.log" 2>&1 &
+server=$!
+cd "$HOME"
+dbus-run-session -- xfce4-session
+kill "$server" 2>/dev/null || :
+[ -z "${relay:-}" ] || kill "$relay" 2>/dev/null || :
