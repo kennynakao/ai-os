@@ -6,13 +6,10 @@
     </linearGradient>
   </defs>
   <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#tile)" stroke="#e9e4ff" stroke-opacity=".26"/>
-  <rect x="12" y="12" width="11" height="11" rx="3.2" fill="#ff9e69"/>
-  <rect x="26" y="12" width="11" height="11" rx="3.2" fill="#c197ff"/>
-  <rect x="40" y="12" width="11" height="11" rx="3.2" fill="#f980a8"/>
-  <rect x="12" y="26" width="11" height="11" rx="3.2" fill="#7798ff"/>
-  <rect x="26" y="26" width="11" height="11" rx="3.2" fill="#f47da9"/>
-  <rect x="40" y="26" width="11" height="11" rx="3.2" fill="#ffa870"/>
-  <rect x="12" y="40" width="11" height="11" rx="3.2" fill="#f47999"/>
-  <rect x="26" y="40" width="11" height="11" rx="3.2" fill="#83bcff"/>
-  <rect x="40" y="40" width="11" height="11" rx="3.2" fill="#b490fd"/>
+  <circle cx="27.5" cy="27.5" r="17" stroke="#f5f0ff" stroke-width="4" fill="#242235"/>
+  <path d="M40 40L53 53" stroke="#f5f0ff" stroke-width="6" stroke-linecap="round"/>
+  <rect x="18" y="18" width="8" height="8" rx="2.5" fill="#ffb880"/>
+  <rect x="29" y="18" width="8" height="8" rx="2.5" fill="#b294ff"/>
+  <rect x="18" y="29" width="8" height="8" rx="2.5" fill="#87bbff"/>
+  <rect x="29" y="29" width="8" height="8" rx="2.5" fill="#ff86ad"/>
 </svg>

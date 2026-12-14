@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AI OS Settings
+Comment=Control cloud access and chat streaming
+Icon=/usr/share/ai-os/icons/settings.svg
+Exec=/usr/local/bin/aios-open settings
+Terminal=false
+Categories=Settings;
+Keywords=AI;Settings;Cloud;Streaming;Privacy;

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AI OS Data map
+Comment=See saved files and the tasks that used them
+Icon=/usr/share/ai-os/icons/data.svg
+Exec=/usr/local/bin/aios-open data
+Terminal=false
+Categories=Utility;
+Keywords=AI;Data;Map;Files;Storage;Privacy;

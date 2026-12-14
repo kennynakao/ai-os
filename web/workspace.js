@@ -1,0 +1,379 @@
+'use strict';
+
+// A draft belongs to one conversation in this tab. The API sees only submitted messages.
+const draftCache = new Map();
+const draftKey = (id) => 'aios-draft:' + (id || 'new');
+function saveDraft() {
+  const value = { text: $('prompt').value, files: [...attached], model, harness };
+  draftCache.set(chat, value);
+  try {
+    sessionStorage.setItem(draftKey(chat), JSON.stringify(value));
+  } catch {}
+}
+function discardDraft(id) {
+  draftCache.delete(id);
+  try {
+    sessionStorage.removeItem(draftKey(id));
+  } catch {}
+}
+function restoreDraft(id) {
+  let value = draftCache.get(id);
+  try {
+    value ||= JSON.parse(sessionStorage.getItem(draftKey(id)));
+  } catch {}
+  $('prompt').value = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
+  attached = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
+  model = typeof value?.model === 'string' ? value.model : 'auto';
+  harness = typeof value?.harness === 'string' ? value.harness : 'direct';
+  fitPrompt();
+}
+function fitPrompt() {
+  const box = $('prompt');
+  box.style.height = '';
+  if (box.value) box.style.height = Math.max(48, box.scrollHeight) + 'px';
+}
+function locationView() {
+  const match = location.hash.match(/^#(chat|activity|library|data|host|settings)(?:\/([a-f0-9]{32}))?$/);
+  return match ? [match[1], match[1] === 'chat' ? match[2] || '' : undefined] : ['chat', ''];
+}
+function writeLocation(replace = false) {
+  const hash = '#' + view + (view === 'chat' && chat ? '/' + chat : '');
+  if (location.hash !== hash) window.history[replace ? 'replaceState' : 'pushState'](null, '', hash);
+}
+async function go(k, c, fromBrowser = false) {
+  if (locked) return;
+  close();
+  toggleHistory(false);
+  if (c !== undefined && c !== chat) {
+    saveDraft();
+    chat = c;
+    turns = [];
+    restoreDraft(c);
+  }
+  view = k;
+  if (!fromBrowser) writeLocation();
+  await refresh(true);
+  if (view === 'chat') {
+    fitPrompt();
+    $('prompt').focus({preventScroll: true});
+  }
+}
+function conversations() {
+  if (state?.chats) return state.chats;
+  const recent = new Map();
+  for (const job of state?.jobs || []) {
+    if (job.kind === 'chat' && !recent.has(job.chat))
+      recent.set(job.chat, {id: job.chat, title: job.title, updated: job.updated});
+  }
+  return Array.from(recent.values());
+}
+const matches = (value, query) => value.toLocaleLowerCase().includes(query.toLocaleLowerCase().trim());
+function drawHistory() {
+  const query = $('history-search').value;
+  const rows = conversations().filter((entry) => matches(entry.title, query));
+  const groups = new Map();
+  const day = new Date();
+  day.setHours(0,0,0,0);
+  const week = new Date(day);
+  week.setDate(week.getDate() - 6);
+  for (const item of rows) {
+    const updated = item.updated * 1000;
+    const group = item.pinned ? 'Pinned' : updated >= +day ? 'Today' : updated >= +week ? 'Previous 6 days' : 'Earlier';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(item);
+  }
+  $('recent').innerHTML = Array.from(groups, ([group, entries]) =>
+    `<h3>${e(group)}</h3>` + entries.map(({id, title, pinned}) =>
+      `<div class="history-item ${id === chat && view === 'chat' ? 'chosen' : ''}">
+      ${btn('chat',id,(pinned ? icon('pin') : '') + `<span class="cut">${e(title)}</span>`,'open-chat',title)}
+      ${btn('manage-chat',id,icon('more'),'chat-options','Options for ' + title)}
+      </div>`).join('')).join('') ||
+      `<p>${query.trim() ? 'No matching chats.' : 'Your chats will appear here.'}</p>`;
+}
+function manageChat(id) {
+  const item = conversations().find((entry) => entry.id === id);
+  if (!item) return;
+  modal('Chat options', `<form id="chat-title" data-id="${e(id)}">
+    <label for="rename">Chat name</label>
+    <div class="line"><input id="rename" type="text" value="${e(item.title)}" maxlength="100" required>
+    <button class="primary">Save</button></div></form>
+    <div class="buttons">${btn('pin-chat',id,icon('pin') + (item.pinned ? 'Unpin chat' : 'Pin chat'),'border')}
+    ${btn('delete-chat',id,icon('trash') + 'Delete chat','delete')}</div>`);
+  $('rename').select();
+}
+async function updateChat(id, change) {
+  await api('chat', { id, ...change });
+  close();
+  await refresh();
+}
+const quickViews = [
+  ['chat','Chat','chat'], ['library','Models & harnesses','library'], ['activity','Activity','pulse'],
+  ['data','Data map','data'], ['settings','Settings','settings'], ['host','Environment','computer'],
+];
+const platformKey = /mac|iphone|ipad/i.test(navigator.platform) ? '⌘' : 'Ctrl';
+function quickSearch() {
+  toggleHistory(false);
+  modal('Search workspace', `<label class="find-box">${icon('search')}<input id="query" type="search" autocomplete="off" aria-label="Search workspace" placeholder="Search chats, files, models or actions…"></label>
+    <div id="results" class="scroll"></div>
+    <small class="key-help">↑ ↓ to move · Enter to open · Esc to close</small>`);
+  quickResults('');
+  $('query').focus();
+}
+function quickResults(query) {
+  const groups = [
+    ['Actions', [['new','','New chat','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness']]],
+    ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph])],
+    ['Chats', conversations().map(({id,title,pinned}) => ['chat',id,title,pinned ? 'pin':'chat'])],
+    ['Files', state.files.map(({id,name}) => ['file',id,name,'file'])],
+    ['Installed models', state.inventory.models.map(({name}) => ['use',name,name,'layers'])],
+    ['Harnesses', harnesses().map((h) => ['use-harness',h.id,h.name,'harness',h.skills.join(' ')])],
+  ];
+  const found = groups.map(([group,items]) => {
+    const results = items.filter(([, , label, , keywords]) => matches(label + ' ' + (keywords || ''),query));
+    if (!results.length) return '';
+    return `<h3>${group}</h3>` + results.slice(0,query ? 20 : 5).map(([a,id,label,glyph]) =>
+      btn(a,id,icon(glyph) + `<span class="cut">${e(label)}</span>` + icon('enter'),'quick-result')).join('');
+  });
+  $('results').innerHTML = found.join('') || '<p>No results. Try a chat title, file name or action.</p>';
+  $('results').scrollTop = 0;
+  $('results').querySelector('button')?.classList.add('current');
+}
+function moveResult(ev) {
+  if (!['ArrowDown','ArrowUp','Enter'].includes(ev.key) || ev.isComposing) return;
+  ev.preventDefault();
+  const results = Array.from($('results').querySelectorAll('button'));
+  if (!results.length) return;
+  const i = results.findIndex((item) => item.classList.contains('current'));
+  if (ev.key === 'Enter') return results[i]?.click();
+  const target = results[(i + (ev.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length];
+  results[i]?.classList.remove('current');
+  target.classList.add('current');
+  target.scrollIntoView({block:'nearest'});
+}
+function showModels() {
+  const inv = state.inventory;
+  const choices = (id, title, description, glyph) =>
+    btn('use',id,icon(glyph)+`<div><strong>${e(title)}</strong><small>${e(description)}</small></div>`+
+      (model === id ? icon('check') : ''),'row' + (model === id ? ' selected' : ''));
+  const permitted = state.prefs.cloud === 'ask' && inv.cloud.length > 0;
+  const suggestion = inv.models.find((item) => item.name === state.compute?.recommended);
+  const auto = suggestion ? 'Prefers ' + suggestion.name + ' on this device.' : 'Uses an available model or searches attached files.';
+  modal('Choose a model', `<div class="choices">
+    ${choices('auto','Auto', auto + (permitted ? ' Cloud requests require approval.' : ''),'star')}
+    ${inv.models.length ? '<h3>On this device</h3>' + inv.models.map((m) =>
+      choices(m.name, m.name, modelInfo(m), 'layers')).join('') :
+      '<p>' + (inv.online ? 'No local models installed.' : 'Ollama is offline.') + '</p>'}
+    ${choices('search','File search','Find lines in attached text without a model.', 'search')}
+    ${permitted ? '<h3>Cloud · asks before sending</h3>' + inv.cloud.map((id) =>
+      choices(id,display(id),state.cloud_models[id],'cloud')).join('') : ''}
+    </div><div class="buttons">${btn('tab','library',icon('library')+'Manage models','border')}
+    ${btn('tab','settings',icon('settings')+'Cloud settings','chip')}</div>`);
+}
+function promptHint() {
+  if (model === 'search') return 'What should I find in your files?';
+  return ({
+    research: 'Ask about the sources you attach…',
+    compare: 'What should I compare across these files?',
+    editor: attached.length ? 'How should I revise your draft?' : 'Paste a draft to improve…',
+  })[currentHarness().id] || (chat ? 'Ask a follow-up…' : 'Ask anything…');
+}
+
+let lastFooter = '';
+function updateComposer() {
+  if (!state) return;
+  const task = turns.find(active);
+  const needs = syncHarness();
+  const local = state.inventory.models;
+  const cloud = state.prefs.cloud === 'ask' ? state.inventory.cloud : [];
+  const missing = model !== 'auto' && model !== 'search' && !local.some((m) => m.name === model) && !cloud.includes(model);
+  const noModel = !local.length && !cloud.length && model === 'auto';
+  const noRoute = noModel && !(attached.length && currentHarness().id === 'direct');
+  $('send').disabled = locked || importing || !$('network').hidden || !!task || needs || noRoute || missing || !$('prompt').value.trim();
+  $('prompt').readOnly = locked;
+  const plan = state.compute;
+  const localChoice = model === 'auto' ? plan?.recommended : model;
+  const blocked = plan?.fits[localChoice]?.blocked;
+  const localRequest = !cloud.includes(model) && model !== 'search' && (model !== 'auto' || local.length);
+  const hold = plan && localRequest && (plan.paused || blocked || !localChoice);
+  const footer = $('extras');
+  let html = '';
+  if (hold && !(model === 'auto' && cloud.length)) $('send').disabled = true;
+  if (task) {
+    html = btn('trace',task.id,icon('pulse') + 'View activity','chip');
+    if (task.status === 'approval') html += btn('review',task.id,'Review request','border');
+    else if (task.status !== 'stopping') html += btn('stop',task.id,icon('stop') + 'Stop generating','chip');
+  } else if (missing) {
+    html = '<small>Selected model unavailable.</small>' + btn('models','','Choose another model','border');
+  } else if (hold) {
+    html = '<small>' + e(plan.paused ? 'Waiting for the device to cool.' : 'Low available memory.') +
+      '</small>' + btn('tab','settings','Check limits','chip') + btn('models','','Change model','chip');
+  } else if (noRoute) {
+    html = btn('tab','library',icon('library')+'Set up a model','border') + btn('use','search',icon('search')+'Search a file','chip');
+  } else if (needs) {
+    html = btn('harnesses','',icon('harness') + 'Change harness','chip');
+  } else if (noModel || model === 'search') {
+    html = '<small>File search finds matching text on this device.</small>';
+  } else if (!chat && harness === 'direct') {
+    html = btn('start-harness','research',icon('search')+'Research files','chip') +
+      btn('start-harness','compare',icon('compare')+'Compare files','chip') +
+      btn('start-harness','editor',icon('edit')+'Edit text','chip');
+  } else {
+    html = '<small>Enter to send · Shift + Enter for a new line</small>';
+  }
+  if (html !== lastFooter) {
+    footer.innerHTML = html;
+    lastFooter = html;
+  }
+}
+
+function sourceFiles(turn) {
+  return (turn.events || []).filter((event) => event.action === 'read')
+    .map((event) => state.files.find((file) => file.id === event.asset)).filter(Boolean);
+}
+
+function transcript() {
+  const rows = turns.map((turn) => {
+    const pending = active(turn);
+    const mode = harnesses().find((item) => item.id === turn.harness);
+    const files = sourceFiles(turn).map((f) =>
+      btn('file',f.id,icon('file') + '<span class="cut">' + e(f.name) + '</span>', 'chip')).join('');
+    const content = turn.status === 'approval'
+      ? `<div class="notice">${e(turn.reason)}<div class="buttons">${btn('review', turn.id, 'Review request', 'primary')}${btn('stop', turn.id, 'Decline', 'border')}</div></div>`
+      : turn.answer
+        ? `<div class="answer">${e(turn.answer)}</div>`
+        : pending
+          ? '<div class="waiting"><span class="dot"></span> ' + (turn.status === 'stopping' ? 'Stopping…' : 'Working…') + '</div>'
+          : `<p>${e(turn.status === 'interrupted' ? 'Interrupted at restart.' : turn.reason)}</p>`;
+    return `<article class="turn"><div class="user">${e(turn.question)}</div>
+      ${files ? '<div class="buttons sources">' + files + '</div>' : ''}
+      <div class="by"><img width="22" height="22" src="/icon.svg" alt="">${e(display(turn.model))}
+        ${mode && !['offline','search'].includes(turn.model) ? '<small>· ' + e(mode.name) + '</small>' : ''}
+        ${turn.status !== 'done' ? status(turn) : ''}</div>
+      ${content}
+      <div class="buttons reply-actions">
+        ${turn.answer && !pending ? btn('copy',turn.id,icon('copy')+'Copy','fine') : ''}
+        ${!pending ? btn('reuse',turn.id,icon('edit')+'Edit prompt','fine') : ''}
+        ${btn('trace', turn.id, icon('pulse')+'View activity','fine')}
+      </div></article>`;
+  }).join('');
+  return `<div class="thread">${rows}</div>`;
+}
+async function replyAction(action, id) {
+  const turn = turns.find((item) => item.id === id);
+  if (!turn) return;
+  if (action === 'copy') {
+    try {
+      await navigator.clipboard.writeText(turn.answer);
+      toast('Answer copied.');
+    } catch {
+      modal('Copy answer','<textarea id="copy-answer" readonly rows="7">' + e(turn.answer) + '</textarea>');
+      $('copy-answer').select();
+    }
+    return;
+  }
+  if (($('prompt').value.trim() || attached.length) && !confirm('Replace the current draft and its attachments?')) return;
+  $('prompt').value = turn.question;
+  attached = sourceFiles(turn).map((f) => f.id);
+  harness = turn.harness || 'direct';
+  if (turn.model === 'search') model = 'search';
+  else if (model === 'search') model = 'auto';
+  compose();
+  saveDraft();
+  fitPrompt();
+  $('prompt').focus();
+  const used = (turn.events || []).filter((event) => event.action === 'read').length;
+  if (used > attached.length) toast('Some original files were removed. Review attachments before sending.');
+}
+
+function initWorkspace() {
+  $('quick-key').textContent = platformKey + ' K';
+  const [initialView, id] = locationView();
+  view = initialView;
+  chat = id || '';
+  restoreDraft(chat);
+  window.addEventListener('hashchange', () => {
+    if (locked) return writeLocation(true);
+    const [next, target] = locationView();
+    go(next, target, true).catch(fail);
+  });
+  document.addEventListener('input', (ev) => {
+    if (ev.target.id === 'query') quickResults(ev.target.value);
+    if (ev.target.id === 'history-search') drawHistory();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.isComposing) return;
+    if (ev.target.id === 'query') moveResult(ev);
+    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k' && state) {
+      ev.preventDefault();
+      if ($('query')) $('query').select();
+      else quickSearch();
+    }
+  });
+  document.addEventListener('submit', (ev) => {
+    if (ev.target.id !== 'chat-title') return;
+    ev.preventDefault();
+    updateChat(ev.target.dataset.id, {title: $('rename').value.trim()}).catch(fail);
+  });
+
+  const acceptDrop = () => state && view === 'chat' && !$('modal').open && !locked && $('history').hidden;
+  const clear = () => $('drop').hidden = true;
+  document.addEventListener('dragover', (ev) => {
+    if (!ev.dataTransfer.types.includes('Files')) return;
+    ev.preventDefault();
+    const allowed = acceptDrop();
+    $('drop').hidden = !allowed;
+    ev.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+  });
+  document.addEventListener('dragleave', (ev) => { if (!ev.relatedTarget) clear(); });
+  document.addEventListener('dragend', clear);
+  window.addEventListener('blur', clear);
+  document.addEventListener('drop', (ev) => {
+    clear();
+    if (!ev.dataTransfer.types.includes('Files')) return;
+    ev.preventDefault();
+    if (acceptDrop()) upload(Array.from(ev.dataTransfer.files), true).catch(fail);
+  });
+}
+
+
+function modelInfo(m) {
+  const fit = state.compute?.fits[m.name];
+  const pieces = [fmt(m.size) + ' file', m.quant, fit?.moe ? 'Native MoE' : null,
+    m.resident ? fmt(m.resident) + ' loaded' : m.loaded ? 'Loaded' : null];
+  if (fit?.blocked) pieces.push(fit.blocked);
+  else if (m.name === state.compute?.recommended) pieces.push('Auto choice');
+  return pieces.filter(Boolean).join(' · ');
+}
+function localPerformance() {
+  const plan = state.compute;
+  if (!plan) return '';
+  const hw = plan.hardware, opt = plan.options;
+  const displayMode = {auto: 'Automatic', eco: 'Economy', experts: 'Prefer experts'};
+  const heat = {unknown:'Unavailable', nominal:'Normal', fair:'Warm', serious:'High', critical:'Critical'};
+  const ram = n => +(n / 1073741824).toFixed(1) + ' GiB';
+  const memory = hw.ram_available == null ? 'Unavailable' : ram(hw.ram_available);
+  const percent = hw.ram_total && hw.ram_available != null ?
+    Math.max(0, Math.min(100, Math.round(100 - 100 * hw.ram_available / hw.ram_total))) : null;
+  const preferred = plan.recommended || (state.inventory.models.length ? 'No model fits' : 'None installed');
+  const row = (name, value, info) =>
+    `<div class="row"><div><strong>${e(name)}</strong><small>${e(info)}</small></div><span class="metric">${e(value)}</span></div>`;
+  return section('Local performance') +
+    `<div class="panel performance">
+      <label class="row"><div><strong>Local inference</strong><small>Automatic adapts to memory and heat. Economy limits work. Prefer experts favors a native MoE model that fits.</small></div>
+      <select id="compute" aria-label="Local inference">${Object.entries(displayMode).map(([v,label]) =>
+        `<option value="${v}" ${v === plan.mode ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <div class="resource-grid">
+        <div><small>Available memory</small><strong>${memory}</strong>
+          ${percent === null ? '<small>Estimate unavailable</small>' :
+            `<progress aria-label="Estimated used memory" value="${percent}" max="100"></progress><small>of ${ram(hw.ram_total)} total · estimate</small>`}</div>
+        <div><small>Thermal pressure</small><strong>${heat[hw.thermal] || 'Unavailable'}${hw.temp_c == null ? '' : ' · ' + hw.temp_c.toFixed(1) + ' °C'}</strong>
+          <small>${e(hw.source)}</small></div>
+      </div>
+      ${row('Auto selection',preferred,'Manual model selection stays fixed.')}
+      ${row('Next Auto request', plan.paused ? 'On hold' : opt.num_thread + (opt.num_thread === 1 ? ' CPU thread' : ' CPU threads'),plan.note)}
+      ${row('Context window', opt.num_ctx.toLocaleString() + ' tokens', 'Up to ' + opt.num_predict + ' new tokens · batch ' + opt.num_batch + ' · keep loaded for ' + plan.keep_alive)}
+    </div>
+    <details class="resource-help"><summary>How do experts and heat limits work?</summary>
+      <p>Mixture of experts (MoE) models select a subset of their trained experts for each token. They still need room for all their weights. Open View activity after an answer to see the routing configuration when Ollama reports it.</p>
+      <p>High thermal pressure pauses new generations. The operating system places threads on cores. CPU thread requests do not cap GPU usage. File search remains available while cooling.</p></details>`;
+}

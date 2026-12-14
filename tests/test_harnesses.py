@@ -13,6 +13,11 @@ class HarnessTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        sensor = patch("system.compute.hardware", return_value=dict(
+            cpu_count=8, ram_total=16 << 30, ram_available=8 << 30,
+            thermal="nominal", temp_c=None, source="test"))
+        sensor.start()
+        self.addCleanup(sensor.stop)
         self.inventory = dict(
             online=True, models=[dict(name="local", loaded=True, size=1)], cloud=["openai"]
         )

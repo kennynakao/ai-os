@@ -3,19 +3,25 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#14101f" />
+    <meta name="theme-color" content="#191919" />
     <title>AI OS · Linux desktop</title>
+    <link rel="icon" href="/icon.svg" />
     <link href="/viewer.css" rel="stylesheet" />
     <script defer src="/novnc.js"></script>
     <script defer src="/viewer.js"></script>
   </head>
   <body>
     <main id="screen" aria-label="Virtual Linux desktop"></main>
-    <section id="waiting" role="status">
-      <img src="/icon.svg" width="84" height="84" alt="" />
-      <h1>AI OS</h1>
-      <p id="status">Connecting to the Linux desktop…</p>
+    <section id="waiting" aria-labelledby="headline">
+      <img src="/icon.svg" width="76" height="76" alt="" />
+      <div role="status" aria-live="polite">
+        <h1 id="headline">Linux desktop</h1>
+        <p id="status">Connecting to your Mac…</p>
+      </div>
+      <progress id="progress" aria-label="Installing Linux packages" hidden></progress>
+      <p id="hint">Keep the launcher window open while you use the desktop.</p>
       <button id="reveal" hidden>Show display</button>
+      <button id="reconnect" hidden>Reconnect now</button>
     </section>
     <aside id="controls" aria-label="Virtual machine controls">
       <button
@@ -25,24 +31,77 @@
         aria-expanded="false"
         title="Desktop controls"
       >
-        <svg width="14" height="18" viewBox="0 0 14 18" aria-hidden="true">
-          <path
-            d="M9 3 3 9l6 6"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 7h3m6 0h9M3 17h9m6 0h3" />
+          <circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" />
         </svg>
       </button>
       <div id="panel" hidden>
-        <strong>AI OS <span>Linux</span></strong>
-        <button id="full">Full screen</button>
-        <button id="fit">Actual size</button>
-        <button id="terminal">Open terminal</button>
-        <button id="switch">Switch window</button>
-        <button id="retry">Reconnect</button>
+        <header>
+          <strong>Linux desktop</strong>
+          <span id="connection">Connecting</span>
+          <button id="close" aria-label="Close controls" title="Close controls (Esc)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+          </button>
+        </header>
+        <section aria-labelledby="shortcuts">
+          <h2 id="shortcuts">Send a shortcut to Linux</h2>
+          <button id="search" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="7" /><path d="m16 16 5 5" />
+            </svg>
+            Search apps <kbd>Super + Space</kbd>
+          </button>
+          <button id="chat" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.4-4a8.5 8.5 0 1 1 15.6-4.5Z" />
+            </svg>
+            AI chat <kbd>Super + Enter</kbd>
+          </button>
+          <button id="browser" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" />
+            </svg>
+            Browser <kbd>Super + B</kbd>
+          </button>
+          <button id="files" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2.5 18V6a2 2 0 0 1 2-2H10l2 2h7.5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2Z" />
+            </svg>
+            Files <kbd>Super + E</kbd>
+          </button>
+          <button id="terminal" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2.5" y="4" width="19" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" />
+            </svg>
+            Terminal <kbd>Ctrl + Alt + T</kbd>
+          </button>
+          <button id="switch" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="4" width="13" height="11" rx="2" /><path d="M19 9a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2" />
+            </svg>
+            Switch window <kbd>Alt + Tab</kbd>
+          </button>
+        </section>
+        <section aria-labelledby="display">
+          <h2 id="display">Display</h2>
+          <div id="scale" role="group" aria-label="Display size">
+            <button id="fit" aria-pressed="true">Fit to window</button>
+            <button id="actual" aria-pressed="false">Actual size</button>
+          </div>
+          <button id="full" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />
+            </svg>
+            <span id="full-label">Full screen</span>
+          </button>
+          <button id="retry" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20.5 11a8.5 8.5 0 0 0-16-3L3 11m0-6v6h6m-5.5 2a8.5 8.5 0 0 0 16 3l1.5-3m0 6v-6h-6" />
+            </svg>
+            Reconnect
+          </button>
+        </section>
       </div>
     </aside>
   </body>

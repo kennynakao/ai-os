@@ -26,6 +26,11 @@ def sse(*events):
 
 
 MODEL = "qwen2.5:0.5b"
+PLAN = {
+    "options": {"num_ctx": 2048, "num_batch": 64, "num_thread": 3, "num_predict": 128},
+    "keep_alive": "2m",
+    "economy": True,
+}
 
 
 def tags():
@@ -53,10 +58,14 @@ class ProviderTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.cancel = threading.Event()
         self.parts = []
+        self.events = []
         self.messages = [{"role": "user", "content": "Hello", "private_note": "omit"}]
 
-    def chat(self, model=MODEL, stream=True):
-        return p.chat(model, self.messages, stream, self.parts.append, self.cancel)
+    def chat(self, model=MODEL, stream=True, **kwargs):
+        return p.chat(model, self.messages, stream, self.parts.append, self.cancel, **kwargs)
+
+    def report(self, action, label):
+        self.events.append((action, label))
 
     @property
     def body(self):
@@ -84,6 +93,17 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(
             p.inventory(), {"online": False, "models": [], "cloud": ["openai", "anthropic"]}
         )
+
+    def test_model_details_and_resident_size(self):
+        details = {"family": "qwen2", "parameter_size": "0.5B", "quantization_level": "Q4_K_M"}
+        self.http.side_effect = [
+            wire({"models": [{"name": MODEL, "size": 134, "details": details}]}),
+            wire({"models": [{"name": MODEL, "size": 300, "size_vram": 100}]}),
+        ]
+        self.assertEqual(p.inventory()["models"], [{
+            "name": MODEL, "size": 134, "loaded": True, "resident": 300,
+            "family": "qwen2", "params": "0.5B", "quant": "Q4_K_M",
+        }])
 
     def test_reject_remote_alias_before_sending_prompt(self):
         self.http.side_effect = [tags(), wire({"remote_host": "https://ollama.com"})]
@@ -139,6 +159,72 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(self.chat(stream=False), "Hi")
         self.assertFalse(self.body["stream"])
         self.assertEqual(self.parts, [])
+
+    def test_local_plan_and_observed_metrics(self):
+        model = "qwen3:30b"
+        info = {
+            "general.architecture": "qwen3moe",
+            "qwen3moe.expert_count": 128,
+            "qwen3moe.expert_used_count": 8,
+            "qwen3moe.expert_shared_count": 2,
+        }
+        self.http.side_effect = [
+            wire({"models": [{"name": model}]}),
+            wire({"model_info": info, "capabilities": ["completion", "thinking"]}),
+            ndjson({"message": {"content": "Hi"}}, {
+                "done": True, "eval_count": 30, "eval_duration": 2_000_000_000,
+                "total_duration": 4_500_000_000, "load_duration": 250_000_000, "prompt_eval_count": 24,
+            }),
+        ]
+        self.assertEqual(self.chat(model, plan=PLAN, report=self.report), "Hi")
+        self.assertEqual(self.body["options"], PLAN["options"])
+        self.assertEqual(self.body["keep_alive"], PLAN["keep_alive"])
+        self.assertIs(self.body["truncate"], False)
+        self.assertIs(self.body["think"], False)
+        self.assertEqual(self.events, [
+            ("experts", "8 of 128 routed experts per token · 2 shared"),
+            ("metrics", "30 generated tokens · 15.0 tokens/s · 4.50s total · 0.25s load · 24 prompt tokens"),
+        ])
+
+    def test_thinking_unchanged_and_incomplete_metadata_ignored(self):
+        for model, economy in [
+            ("qwen3.6:35b", True), ("qwen3:30b-thinking", True), ("qwen3:8b", False), (MODEL, True)
+        ]:
+            with self.subTest(model=model):
+                self.http.side_effect = [
+                    wire({"models": [{"name": model}]}),
+                    wire({"model_info": {"moe.expert_count": 8}}),
+                    wire({"done": True, "message": {"content": "Hi"}, "eval_duration": 0}),
+                ]
+                self.chat(model, False, plan={**PLAN, "economy": economy}, report=self.report)
+                self.assertNotIn("think", self.body)
+                self.assertEqual(self.events, [])
+
+    def test_output_limit_keeps_partial_text(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                response = {"done": True, "eval_count": 128, "message": {"content": "Partial"}}
+                if stream:
+                    response["done_reason"] = "length"
+                self.http.side_effect = [tags(), wire({}), wire(response)]
+                text = self.chat(stream=stream, plan=PLAN, report=self.report)
+                self.assertTrue(text.startswith("Partial"))
+                self.assertIn("128-token output limit", text)
+                self.assertEqual(self.events[-1][0], "limit")
+                self.assertIn(self.events[-1][1], text)
+                self.assertEqual("".join(self.parts), text if stream else "")
+
+    def test_local_plan_never_sent_to_cloud_or_aliases(self):
+        self.http.side_effect = [
+            tags(), wire({"remote_model": "cloud"}),
+            wire({"content": [{"type": "text", "text": "Hi"}]}),
+        ]
+        with self.assertRaisesRegex(p.ProviderError, "Remote"):
+            self.chat(plan=PLAN, report=self.report)
+        self.assertEqual(self.body, {"model": MODEL})
+        self.chat("anthropic", False, plan=PLAN, report=self.report)
+        self.assertFalse(set(self.body) & {"options", "think", "keep_alive", "truncate"})
+        self.assertEqual(self.events, [])
 
     def test_pull_and_failure(self):
         self.http.side_effect = [

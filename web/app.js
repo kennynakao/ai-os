@@ -1,6 +1,12 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const icons = {
+  pin: 'M15 3l6 6-3 1-4 5v4l-9-9h4l5-4zM9 15l-6 6',
+  copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
+  more: 'M4 12h.1m7.9 0h.1m7.9 0h.1',
+  back: 'M19 12H5m6 6-6-6 6-6',
+  enter: 'M19 5v10H5m5 5-5-5 5-5',
+  folder: 'M3 6V4h6l2 3h10v13H3z',
   harness: 'M4 5h6v6H4zM14 13h6v6h-6zM7 11v3q0 2 2 2h5M10 8h6q1 0 1 1v4',
   compare: 'M4 4h6v16H4zM14 4h6v16h-6z',
   check: 'm4 12 5 5L20 6',
@@ -57,7 +63,7 @@ const status = (j) =>
   `<span class="tag ${e(j.status)}">${e({ approval: 'Review', done: 'Complete' }[j.status] || j.status)}</span>`;
 const names = {
   chat: 'Chat',
-  library: 'Library',
+  library: 'Models & harnesses',
   activity: 'Activity',
   data: 'Data map',
   settings: 'Settings',
@@ -65,7 +71,8 @@ const names = {
 };
 
 const catalog = [
-  ['qwen2.5:0.5b', 'Compact general chat for a first local run.'],
+  ['qwen2.5:0.5b', '398 MB · Dense 4-bit model for small devices.'],
+  ['granite3.1-moe:1b-instruct-q4_K_M', '834 MB · Native MoE. Routes each token to 8 of 32 experts.'],
   ['llama3.2:1b', 'Small language model for everyday tasks.'],
   ['gemma3:1b', 'Text generation and multilingual tasks.'],
 ];
@@ -78,7 +85,6 @@ let state,
   timer,
   watch = '',
   pageKey = '',
-  lastModel = '',
   locked = false;
 const hostName = () => (state.host.os === 'Darwin' ? 'This Mac' : state.host.os + ' · ' + state.host.arch);
 const display = (m) =>
@@ -102,8 +108,9 @@ function toast(text) {
   notice = setTimeout(() => ($('message').hidden = true), 4700);
 }
 function modal(title, html) {
+  watch = '';
   $('inside').innerHTML =
-    `<div class="line"><h2 class="wrap">${e(title)}</h2><span class="spacer"></span>${btn('close', '', icon('x'), 'icon', 'Close')}</div>` +
+    `<div class="line"><h2 id="dialog-title" class="wrap">${e(title)}</h2><span class="spacer"></span>${btn('close', '', icon('x'), 'icon', 'Close')}</div>` +
     html;
   if (!$('modal').open) $('modal').showModal();
 }
@@ -128,8 +135,8 @@ let frame,
   phase = 0;
 function drawRing(ctx, t) {
   const { sin, cos, PI, hypot, max, min } = Math,
-    n = 92,
-    m = 28,
+    n = state?.compute?.economy ? 54 : 92,
+    m = state?.compute?.economy ? 16 : 28,
     tau = PI * 2;
   const points = [],
     facets = [];
@@ -227,7 +234,13 @@ function animateRing() {
   let last = performance.now();
   drawRing(ctx, phase);
   function loop(now) {
-    if (now - last >= 40) {
+    const busy = state?.jobs.some(active);
+    const constrained = state?.compute?.economy || state?.host.os === 'Linux';
+    const interval = constrained ? 100 : 50;
+    if (busy || state?.compute?.paused || state?.compute?.hardware.thermal === 'fair' ||
+        $('modal').open || !$('history').hidden) {
+      last = now;
+    } else if (now - last >= interval) {
       phase += Math.min(100, now - last) * 0.00125;
       last = now;
       drawRing(ctx, phase);
@@ -240,7 +253,7 @@ document.addEventListener('visibilitychange', animateRing);
 still.addEventListener('change', animateRing);
 const art = '<canvas id="torus" class="torus" width="400" height="368" aria-hidden="true"></canvas>';
 function startScreen() {
-  return `<div class="hero">${art}<h1>How can I help?</h1>${!state.inventory.models.length ? '<p>Add a local model or search a text file.</p>' : ''}</div>`;
+  return `<div class="hero">${art}<h1>How can I help?</h1>${!state.inventory.models.length && !(state.prefs.cloud === 'ask' && state.inventory.cloud.length) ? '<p>Add a local model or search a text file.</p>' : ''}</div>`;
 }
 const rail = $('side');
 const historyButton = rail.querySelector('[data-act="history"]');
@@ -269,7 +282,11 @@ function toggleSize() {
 function toggleHistory(visible) {
   historyButton.setAttribute('aria-expanded', String(visible));
   $('history').hidden = $('scrim').hidden = !visible;
-  if (visible) $('history').querySelector('button').focus();
+  if (visible) {
+    $('history-search').value = '';
+    drawHistory();
+    $('history-search').focus();
+  }
   else if ($('history').contains(document.activeElement)) historyButton.focus();
 }
 let historyKey = '';
@@ -283,26 +300,20 @@ function sidebar() {
   $('lamp').classList.toggle('muted', !online);
   $('activity').classList.toggle('busy', !!jobs.length);
   $('activity').dataset.tip = jobs.length ? 'Activity · ' + jobs.length + ' active' : 'Activity';
-  $('viewTitle').textContent = view === 'chat' ? turns[0]?.question || 'New chat' : names[view];
+  const heading = view === 'chat' ? state.chats?.find((c) => c.id === chat)?.title || turns[0]?.question || 'New chat' : names[view];
+  $('viewTitle').textContent = heading;
+  $('viewTitle').title = heading;
+  document.title = heading + ' · AI OS';
   rail.querySelectorAll('[data-act="tab"]').forEach((button) => {
     const selected = button.dataset.id === view;
     button.classList.toggle('chosen', selected);
     if (selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  const chats = new Map(state.jobs.filter((j) => j.kind === 'chat').map((j) => [j.chat, j.title]));
-  const key = JSON.stringify([chat, view, ...chats]);
+  const key = JSON.stringify([chat, view, state.chats]);
   if (historyKey !== key) {
-    $('recent').innerHTML =
-      Array.from(chats, ([k, t]) =>
-        btn(
-          'chat',
-          k,
-          icon('chat') + `<span class="cut">${e(t)}</span>`,
-          chat === k && view === 'chat' ? 'chosen' : '',
-        ),
-      ).join('') || '<p>Your chats will appear here.</p>';
     historyKey = key;
+    drawHistory();
   }
 }
 const defaultHarness = {
@@ -314,16 +325,13 @@ const defaultHarness = {
 };
 const harnesses = () => (state.harnesses?.length ? state.harnesses : [defaultHarness]);
 let harness = 'direct';
-try {
-  harness = localStorage.getItem('aios-harness') || 'direct';
-} catch {}
 function currentHarness() {
   const item = harnesses().find((h) => h.id === harness) || defaultHarness;
   return model === 'search' ? defaultHarness : item;
 }
 const required = (h) => Math.max(0, h.min_files - attached.length);
 function harnessHint(h) {
-  const count = required(h);
+  const count = model === 'search' && !attached.length ? 1 : required(h);
   return count
     ? 'Attach ' +
         count +
@@ -331,7 +339,7 @@ function harnessHint(h) {
         ' file' +
         (count === 1 ? '' : 's') +
         ' to use ' +
-        h.name +
+        (model === 'search' ? 'File search' : h.name) +
         '.'
     : '';
 }
@@ -374,13 +382,12 @@ function showHarnesses() {
 }
 function pickHarness(id) {
   if (!harnesses().some((h) => h.id === id)) return;
+  if (model === 'search' && id !== 'direct') close();
   if (model === 'search' && id !== 'direct')
     return toast('Choose a chat model first. File search works with Direct only.');
   harness = id;
-  try {
-    localStorage.setItem('aios-harness', harness);
-  } catch {}
   close();
+  saveDraft();
   if (view !== 'chat') return go('chat');
   compose();
   $('prompt').focus();
@@ -391,29 +398,21 @@ function syncHarness() {
   $('harness-name').textContent = item.name;
   $('harness').title = 'Harnesses & skills · ' + item.name;
   $('harness').setAttribute('aria-label', 'Select harness · ' + item.name);
+  if ($('harness-note').dataset.hint === hint) return !!hint;
+  $('harness-note').dataset.hint = hint;
   $('harness-note').textContent = hint;
   $('harness-note').hidden = !hint;
   $('send').title = hint || 'Send message';
+  if (hint) $('harness-note').insertAdjacentHTML('beforeend',btn('attach','',icon('plus')+'Attach files','note-action'));
   return !!hint;
 }
 function compose() {
   attached = attached.filter((id) => state.files.some((f) => f.id === id));
 
-  const inv = state.inventory;
-  const list = [
-    'auto',
-    ...inv.models.map((m) => m.name),
-    'search',
-    ...(state.prefs.cloud === 'ask' ? inv.cloud : []),
-  ];
-  const key = JSON.stringify([list, model]);
-  if (lastModel !== key) {
-    if (!list.includes(model)) list.push(model);
-    $('models').innerHTML = list.map((k) => `<option value="${e(k)}">${e(display(k))}</option>`).join('');
-    $('models').value = model;
-    $('modelname').textContent = display(model);
-    lastModel = key;
-  }
+  $('modelname').textContent = display(model);
+  $('models').title = 'Choose a model · ' + display(model);
+  $('models').setAttribute('aria-label', 'Select model · ' + display(model));
+  $('prompt').placeholder = promptHint();
   $('permission').innerHTML =
     state.prefs.cloud === 'off' ? icon('lock') + 'Local only' : icon('cloud') + 'Ask before cloud';
   $('permission').title = state.prefs.cloud === 'off' ? 'Local only' : 'Ask before cloud';
@@ -430,32 +429,7 @@ function compose() {
       ),
     )
     .join('');
-  const task = turns.find(active);
-  $('send').disabled = syncHarness() || !!task || locked;
-  $('extras').innerHTML = chat
-    ? `<small>${task ? 'Task in progress. Open Activity for details.' : 'Chat history is saved on this device.'}</small>`
-    : btn('attach', '', icon('file') + 'Add a file', 'chip') +
-      btn('tab', 'library', icon('layers') + 'Browse models', 'chip') +
-      btn('tab', 'data', icon('data') + 'Explore data', 'chip');
-}
-function transcript() {
-  const rows = turns
-    .map((j) => {
-      const pending = active(j);
-      const content =
-        j.status === 'approval'
-          ? `<div class="notice">${e(j.reason)}<br>${btn('review', j.id, 'Review request', 'primary')} ${btn('stop', j.id, 'Decline', 'border')}</div>`
-          : j.answer
-            ? `<div class="answer">${e(j.answer)}</div>`
-            : pending
-              ? ' <div class="waiting"><span class="dot"></span> ' +
-                (j.status === 'stopping' ? 'Stopping…' : 'Working…') +
-                '</div>'
-              : `<p>${e(j.status === 'interrupted' ? 'Interrupted at restart.' : j.reason)}</p>`;
-      return `<div class="turn"><div class="user">${e(j.question)}</div><div class="by"><img width="22" height="22" src="/icon.svg" alt="">${e(display(j.model))}${pending || j.status !== 'done' ? status(j) : ''}</div>${content}${btn('trace', j.id, icon('pulse') + 'View activity', 'fine')}${pending && j.status !== 'approval' ? btn('stop', j.id, icon('stop') + 'Stop', 'fine') : ''}</div>`;
-    })
-    .join('');
-  return `<div class="thread">${rows}<div class="line"><span class="spacer"></span>${turns.length && !turns.some(active) ? btn('delete-chat', chat, icon('trash') + 'Delete chat', 'fine') : ''}</div></div>`;
+  updateComposer();
 }
 function library() {
   const inv = state.inventory,
@@ -463,12 +437,12 @@ function library() {
   const installed = inv.models
     .map(
       (m) =>
-        `<div class="row">${icon('layers')}<div><strong>${e(m.name)}</strong><small>${fmt(m.size)} · ${m.loaded ? 'Loaded in memory' : 'Installed'}</small></div>${btn('use', m.name, 'Use in chat', 'border')}</div>`,
+        `<div class="row">${icon('layers')}<div><strong>${e(m.name)}</strong><small>${e(modelInfo(m))}</small></div>${btn('use', m.name, 'Use in chat', 'border')}</div>`,
     )
     .join('');
   const pending = state.jobs.find((j) => j.kind === 'download' && active(j));
   const cards = catalog
-    .filter((c) => !inv.models.find((m) => m.name === c[0]))
+    .filter((c) => !inv.models.find((m) => m.name.toLowerCase() === c[0].toLowerCase()))
     .map(
       ([name, info]) =>
         `<div class="card"><h3>${e(name)}</h3><p>${info}</p>${btn('pull', name, icon('download') + 'Download', 'border')}</div>`,
@@ -496,128 +470,6 @@ function library() {
     harnessCards()
   );
 }
-function jobRow(j) {
-  const prog = j.progress;
-  return btn(
-    'trace',
-    j.id,
-    icon(j.kind === 'download' ? 'download' : 'pulse') +
-      `<div class="cut"><strong>${e(j.title)}</strong><small>${stamp(j.created)} · ${e(display(j.model))}${prog ? ' · ' + e(prog.status) : ''}</small></div>${prog?.total ? `<progress value="${+prog.completed}" max="${+prog.total}"></progress>` : ''}${status(j)}${icon('chevron')}`,
-    'row',
-  );
-}
-function activity() {
-  const live = state.jobs.filter(active),
-    past = state.jobs.filter((j) => !active(j));
-  return (
-    intro('Activity', 'Inspect routing, model calls, file reads and writes on this device.') +
-    (live.length
-      ? section('In progress') + '<div class="panel">' + live.map(jobRow).join('') + '</div>'
-      : '') +
-    (past.length
-      ? section('Recent tasks') + '<div class="panel">' + past.map(jobRow).join('') + '</div>'
-      : '') +
-    (!state.jobs.length
-      ? empty(
-          'pulse',
-          'No tasks yet',
-          'Start a chat or download a model to see a trace.',
-          btn('new', '', 'Start a chat', 'primary'),
-        )
-      : '')
-  );
-}
-function timeline(events) {
-  return `<div class="trace">${events.map((k) => `<div class="line"><time>${stamp(k.created)}</time>${icon({ read: 'file', model: 'layers', harness: 'harness', skill: 'star', outbound: 'cloud', write: 'data', attempt: 'cloud', stop: 'stop', error: 'x', download: 'download' }[k.action] || 'pulse')}<span>${e(k.label)}</span></div>`).join('') || '<div class="row">Waiting for activity…</div>'}</div>`;
-}
-function trace(id) {
-  const j = state.jobs.find((j) => j.id === id);
-  if (!j) return;
-  const ev = state.events.filter((k) => k.job === id);
-  const files = ev.filter((k) => k.action === 'read');
-  const caption =
-    j.kind === 'download'
-      ? 'Registry'
-      : files.length
-        ? files.length + ' file' + (files.length > 1 ? 's' : '')
-        : 'Question';
-  const step =
-    j.status === 'approval' ? 'Awaiting approval' : j.status === 'done' ? 'Saved locally' : j.status;
-  const p = j.progress;
-  modal(
-    'Task activity',
-    `<p class="wrap">${e(j.title)}</p><div class="flow"><span class="node">${caption}</span>${icon('chevron')}<span class="node wrap">${e(display(j.model))}</span>${icon('chevron')}<span class="node">${e(step)}</span></div>${timeline(ev)}
- ${p ? `<p>${e(p.status)} ${p.total ? fmt(p.completed) + ' of ' + fmt(p.total) : ''}</p>` : ''}
- <div class="buttons" style="margin-top:16px">${j.status === 'approval' ? btn('review', id, 'Review request', 'primary') : ''}${active(j) ? btn('stop', id, 'Stop', 'border') : ''}${j.kind === 'chat' ? btn('chat', j.chat, 'Open chat', 'border') : ''}${files.length ? btn('tab', 'data', 'Data map', 'border') : ''}</div>`,
-  );
-  watch = active(j) ? id : '';
-}
-
-function mapView() {
-  const files = state.files,
-    fsize = files.reduce((v, f) => v + f.size, 0);
-  const models = state.inventory.models.reduce((v, m) => v + m.size, 0);
-  const total = models + state.db_size,
-    n = (100 * models) / total;
-  return (
-    intro(
-      'Data map',
-      'See what is stored here and follow each file into a task.',
-      btn('upload', '', icon('plus') + 'Import text', 'primary'),
-    ) +
-    `<div class="card"><small>Approximate local storage</small><h1>${fmt(total)}</h1><div class="bar"><span style="width:${n}%"></span><span style="flex:1"></span></div>
- <div class="legend"><span><span class="dot"></span>Models · ${fmt(models)}</span><span><span class="dot" style="background:var(--warm)"></span>Workspace database · ${fmt(state.db_size)}</span></div></div>` +
-    section('Imported files · ' + fmt(fsize)) +
-    (files.length
-      ? `<div class="panel">${files
-          .map((f) => {
-            const logs = state.events.filter((v) => v.asset === f.id);
-            return btn(
-              'file',
-              f.id,
-              icon('file') +
-                `<div class="cut"><strong>${e(f.name)}</strong><small>${fmt(f.size)} · ${logs.filter((v) => v.action === 'read').length} recent reads</small></div>${logs.some((v) => v.action === 'outbound') ? '<span class="tag approval">Cloud attempt</span>' : ''}${icon('chevron')}`,
-              'row',
-            );
-          })
-          .join('')}</div>`
-      : empty(
-          'file',
-          'Your files stay on this device',
-          'Import plain text, Markdown, code or CSV. Each file is copied to the workspace database.',
-        )) +
-    section('Recent access') +
-    timeline(
-      state.events
-        .filter((v) => ['read', 'outbound', 'attempt', 'received', 'write'].includes(v.action))
-        .reverse()
-        .slice(0, 20),
-    )
-  );
-}
-async function inspect(id) {
-  const { file, events } = await api('file/' + id);
-  const used = Array.from(new Set(events.map((v) => v.job))).length;
-  const diagram = used
-    ? '<div class="flow"><span class="node">Local copy</span>' +
-      icon('chevron') +
-      '<span class="node">' +
-      used +
-      ' task' +
-      (used === 1 ? '' : 's') +
-      '</span>' +
-      icon('chevron') +
-      '<span class="node">' +
-      (events.some((v) => v.action === 'outbound') ? 'Cloud attempted' : 'No transfer logged') +
-      '</span></div>'
-    : '';
-  modal(
-    file.name,
-    `<p>${fmt(file.size)} · Local copy · ${new Date(file.created * 1000).toLocaleString()}</p>${diagram}<pre>${e(file.content.slice(0, 500))}${file.content.length > 500 ? '…' : ''}</pre>
- <div class="buttons">${btn('usefile', id, 'Use in chat', 'primary') + btn('delete-file', id, icon('trash') + 'Delete copy', 'delete')}</div>
- ${section('Access history')}${events.length ? '<div class="panel">' + events.map((v) => btn('chat', v.chat, `<div><strong>${e(v.title)}</strong><small>${new Date(v.created * 1000).toLocaleString()} · ${e(v.label)} · ${e(display(v.model))} · ${e(v.status)}</small></div>${icon('chevron')}`, 'row')).join('') + '</div>' : '<p>No recorded access.</p>'}`,
-  );
-}
 function settings() {
   const { cloud, stream } = state.prefs;
   return (
@@ -625,10 +477,11 @@ function settings() {
     section('Chat') +
     `<div class="panel"><label class="row"><div><strong>Stream responses</strong><small>Show text as it arrives. Activity stays available in both modes.</small></div><input type="checkbox" id="stream" ${stream ? 'checked' : ''}></label>
  <label class="row"><div><strong>Cloud access</strong><small>Ask previews the exact message before each paid request.</small></div><select id="cloud"><option value="off">Local only</option><option value="ask" ${cloud === 'ask' ? 'selected' : ''}>Ask before cloud</option></select></label></div>` +
+    localPerformance() +
     section('Provider accounts') +
     `<div class="panel">${['openai', 'anthropic'].map((k) => `<div class="row">${icon('cloud')}<div><strong>${display(k)} · ${e(state.cloud_models[k])}</strong><small>${k.toUpperCase()}_API_KEY</small></div><span class="tag">${state.inventory.cloud.includes(k) ? 'Key configured' : 'No key'}</span></div>`).join('')}</div><p class="dim" style="margin-top:12px">Optional API billing. Set keys on the host before launch. Subscription sign-in is not available in this build.</p>` +
     section('Local routing') +
-    `<div class="notice">Auto prefers a loaded local model, then the smallest installed model. In Ask mode it may suggest a configured cloud provider when no local model is available or the input exceeds 8,000 characters. Only the current question and current attachments are included in a cloud preview.</div>`
+    `<div class="notice">Auto checks available memory and thermal pressure before starting local inference. You can also select a model directly. In Ask mode it may suggest a configured cloud provider when no local model is available or the input exceeds 8,000 characters. Only the current question and current attachments are included in a cloud preview.</div>`
   );
 }
 function environment() {
@@ -662,11 +515,15 @@ function render(force = false) {
     chat,
     view === 'chat' ? [turns, state.inventory.models.length] : state.jobs.map((j) => [j.updated, j.progress]),
     state.prefs,
+    view === 'settings' ? state.compute : view === 'library' ? state.compute?.fits : undefined,
     state.inventory,
     state.files.map((f) => f.id),
     state.events.length,
   ]);
   if (pageKey !== key || force) {
+    if (view === 'settings' && !force &&
+        $('pane').contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
+    const openHelp = document.querySelector('.resource-help')?.open;
     if (view === 'library' && $('custom')?.querySelector('input').value && !force) return;
     pageKey = key;
     el.innerHTML =
@@ -675,6 +532,7 @@ function render(force = false) {
           ? startScreen()
           : transcript()
         : `<div class="page">${{ library, activity, data: mapView, settings, host: environment }[view]()}</div>`;
+    if (openHelp && view === 'settings') document.querySelector('.resource-help').open = true;
     animateRing();
     if (force) el.scrollTop = 0;
     if (view === 'chat' && !home && (bottom || force)) el.scrollTop = el.scrollHeight;
@@ -686,7 +544,7 @@ function render(force = false) {
   }
   if (watch && $('modal').open) trace(watch);
 }
-let sequence = 0;
+let sequence = 0, importing = false;
 async function refresh(force = false) {
   const seq = ++sequence,
     c = chat;
@@ -694,27 +552,19 @@ async function refresh(force = false) {
   if (seq !== sequence || c !== chat) return;
   state = s;
   turns = t;
+  $('network').hidden = true;
+  if (chat && s.chats && !s.chats.some((item) => item.id === chat) && !t.length) {
+    discardDraft(chat);
+    chat = '';
+    restoreDraft('');
+    writeLocation(true);
+  }
+  if (['openai', 'anthropic'].includes(model) &&
+      (state.prefs.cloud !== 'ask' || !state.inventory.cloud.includes(model))) model = 'auto';
   render(force);
 }
-async function go(k, c) {
-  close();
-  toggleHistory(false);
-  view = k;
-  if (c !== undefined) {
-    if (chat !== c || !c) {
-      attached = [];
-      $('prompt').value = '';
-      $('prompt').style.height = '';
-      model = 'auto';
-    }
-    chat = c;
-    turns = [];
-  }
-  await refresh(true);
-  if (k === 'chat') $('prompt').focus();
-}
 function review(id) {
-  const j = state.jobs.find((t) => t.id === id);
+  const j = state.jobs.find((t) => t.id === id) || turns.find((t) => t.id === id);
   if (!j || j.status !== 'approval') return toast('Request no longer pending.');
   watch = '';
   modal(
@@ -723,43 +573,94 @@ function review(id) {
   );
 }
 async function upload(list, use) {
-  const items = Array.from(list);
-  if (use && items.length + attached.length > 4) throw Error('Attach up to four files.');
-  for (const file of items) {
-    if (file.size > 250000) throw Error('Choose text files up to 250 KB each.');
-    const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-    const result = await api('upload', { name: file.name, content });
-    if (use) attached.push(result.id);
+  if (!list.length || importing) return;
+  if (use && list.length + attached.length > 4) throw Error('Attach up to four files.');
+  const target = chat;
+  importing = true;
+  if (view === 'chat') updateComposer();
+  try {
+    const items = [];
+    for (const file of list) {
+      if (file.size > 250000) throw Error('Choose text files up to 250 KB each.');
+      let content;
+      try {
+        content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+      } catch {
+        throw Error(file.name + ' could not be read as UTF-8 text.');
+      }
+      if (!content.trim() || content.includes('\\0')) throw Error('Pick a non-empty text file.');
+      items.push({ name: file.name, content });
+    }
+    for (const item of items) {
+      const result = await api('upload', item);
+      if (use && chat === target) {
+        attached.push(result.id);
+        saveDraft();
+      }
+    }
+    if (use && chat !== target) toast('Files imported. Attach them from the data map.');
+    await refresh();
+    if (use && view === 'chat' && target === chat) $('prompt').focus();
+  } finally {
+    importing = false;
+    if (view === 'chat') updateComposer();
   }
-  await refresh(true);
 }
 function choose() {
-  if (!state.files.length) {
+  if (attached.length >= 4) return toast('Remove a file to attach another.');
+  if (!state.files.some((f) => !attached.includes(f.id))) {
     $('picker').click();
     return;
   }
   modal(
     'Add a text file',
     btn('upload', '', icon('plus') + 'Import from device', 'border') +
-      `<div class="panel">${state.files.map((f) => btn('usefile', f.id, icon('file') + '<span class="cut">' + e(f.name) + '</span><span class="spacer"></span>' + icon('plus'), 'row')).join('')}</div>`,
+      `<div class="panel">${state.files.filter((f) => !attached.includes(f.id)).map((f) => btn('usefile', f.id, icon('file') + '<span class="cut">' + e(f.name) + '</span><span class="spacer"></span>' + icon('plus'), 'row')).join('')}</div>`,
   );
 }
 async function action(a, id) {
+  if (a === 'reconnect') return tick();
+  if (!state) return toast('Waiting for the workspace to connect.');
+  if (locked) return;
+  if (a === 'quick') return quickSearch();
+  if (a === 'models') return showModels();
+  if (a === 'manage-chat') return manageChat(id);
+  if (a === 'pin-chat') {
+    const item = conversations().find((c) => c.id === id);
+    if (item) await updateChat(id, {pinned: !item.pinned});
+    return;
+  }
+  if (a === 'copy' || a === 'reuse') return replyAction(a, id);
+  if (a === 'start-harness') {
+    pickHarness(id);
+    if (required(currentHarness())) choose();
+    return;
+  }
   if (a === 'harnesses') return showHarnesses();
   if (a === 'use-harness') return pickHarness(id);
   if (a === 'expand') return toggleSize();
   if (a === 'history') return toggleHistory($('history').hidden);
   if (a === 'dismiss') return toggleHistory(false);
   if (a === 'close') return close();
-  if (a === 'new') return go('chat', '');
+  if (a === 'new') {
+    if (!chat && view === 'chat' && ($('prompt').value.trim() || attached.length)) {
+      if (!confirm('Clear this unsent draft and start a new chat?')) return;
+      discardDraft('');
+      restoreDraft('');
+    }
+    return go('chat', '');
+  }
   if (a === 'tab') return go(id);
   if (a === 'chat') return go('chat', id);
   if (a === 'use') {
-    await go('chat', '');
+    if (view !== 'chat') await go('chat');
+    else close();
     model = id;
+    saveDraft();
     if (model === 'search' && harness !== 'direct')
       toast('File search uses Direct. Switch to a chat model to restore your harness.');
     compose();
+    $('prompt').focus();
     return;
   }
   if (a === 'attach') return choose();
@@ -770,13 +671,15 @@ async function action(a, id) {
   }
   if (a === 'detach') {
     attached = attached.filter((f) => f !== id);
+    saveDraft();
     compose();
     return;
   }
   if (a === 'usefile') {
-    if (view !== 'chat') await go('chat', '');
+    if (view !== 'chat') await go('chat');
     if (attached.length >= 4) throw Error('Attach up to four files.');
     if (!attached.includes(id)) attached.push(id);
+    saveDraft();
     close();
     compose();
     $('prompt').focus();
@@ -821,8 +724,16 @@ async function action(a, id) {
     await api('delete', { kind, id });
     attached = attached.filter((f) => f !== id);
     close();
-    if (kind === 'chat') await go('chat', '');
-    else await refresh(true);
+    if (kind === 'chat') {
+      discardDraft(id);
+      if (id === chat) {
+        chat = '';
+        turns = [];
+        restoreDraft('');
+        writeLocation(true);
+      }
+    } else saveDraft();
+    await refresh(true);
   }
 }
 const fail = (err) => {
@@ -842,21 +753,16 @@ document.addEventListener('submit', (ev) => {
 document.addEventListener('change', async (ev) => {
   try {
     const id = ev.target.id;
-    if (id === 'models') {
-      model = ev.target.value;
-      if (model === 'search' && harness !== 'direct')
-        toast('File search uses Direct. Switch to a chat model to restore your harness.');
-      compose();
-    }
     if (id === 'picker') {
       const files = Array.from(ev.target.files);
       ev.target.value = '';
       await upload(files, view === 'chat');
     }
-    if (id === 'cloud' || id === 'stream') {
-      await api('settings', { cloud: $('cloud').value, stream: $('stream').checked });
+    if (id === 'cloud' || id === 'stream' || id === 'compute') {
+      await api('settings', { cloud: $('cloud').value, stream: $('stream').checked, compute: $('compute')?.value });
       if ($('cloud').value === 'off' && ['openai', 'anthropic'].includes(model)) model = 'auto';
-      await refresh(true);
+      ev.target.blur();
+      await refresh();
       toast('Settings saved.');
     }
   } catch (err) {
@@ -866,15 +772,18 @@ document.addEventListener('change', async (ev) => {
 $('ask').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const prompt = $('prompt').value.trim();
-  if (!prompt || locked || turns.some(active) || syncHarness()) return;
+  if (!prompt || locked || importing || $('send').disabled || turns.some(active) || syncHarness()) return;
   locked = true;
   compose();
   try {
     const res = await api('submit', { chat, prompt, model, harness: currentHarness().id, files: attached });
+    discardDraft(chat);
     chat = res.chat;
     attached = [];
     $('prompt').value = '';
     $('prompt').style.height = '';
+    saveDraft();
+    writeLocation();
     await refresh(true);
     if (state.jobs.find((j) => j.id === res.id)?.status === 'approval') review(res.id);
   } catch (err) {
@@ -882,11 +791,13 @@ $('ask').addEventListener('submit', async (ev) => {
   } finally {
     locked = false;
     compose();
+    if (!$('modal').open) $('prompt').focus();
   }
 });
-$('prompt').addEventListener('input', (ev) => {
-  ev.target.style.height = 'auto';
-  ev.target.style.height = Math.max(48, ev.target.scrollHeight) + 'px';
+$('prompt').addEventListener('input', () => {
+  fitPrompt();
+  saveDraft();
+  updateComposer();
 });
 document.addEventListener('keydown', (ev) => {
   if ($('modal').open || ev.isComposing) return;
@@ -910,7 +821,7 @@ document.addEventListener('keydown', (ev) => {
     }
     if (ev.shiftKey && ev.key.toLowerCase() === 'o') {
       ev.preventDefault();
-      go('chat', '').catch(fail);
+      action('new').catch(fail);
     }
   }
 });
@@ -919,10 +830,15 @@ async function tick() {
     await refresh();
   } catch (err) {
     if (!state) $('pane').textContent = 'Waiting for the local workspace…';
+    $('network').hidden = false;
+    $('send').disabled = true;
     $('runtime').textContent = 'Reconnecting…';
     $('lamp').classList.add('muted');
   }
   clearTimeout(timer);
   timer = setTimeout(tick, state?.jobs.some(active) ? 350 : 5000);
 }
-tick();
+document.addEventListener('DOMContentLoaded', () => {
+  initWorkspace();
+  tick();
+});

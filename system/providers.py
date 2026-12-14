@@ -111,19 +111,33 @@ def inventory():
         return result
     result["online"] = True
     try:
-        loaded = {m["name"] for m in _local("ps").get("models", [])}
-    except (ProviderError, KeyError, TypeError):
-        loaded = set()
+        loaded = {
+            m["name"]: m for m in _local("ps").get("models", [])
+            if isinstance(m, dict) and isinstance(m.get("name"), str) and not _remote(m)
+        }
+    except (ProviderError, TypeError):
+        loaded = {}
     for entry in entries:
         name = entry["name"]
         size = entry.get("size")
-        result["models"].append(
-            {
-                "name": name,
-                "size": size if isinstance(size, int) else 0,
-                "loaded": name in loaded,
-            }
-        )
+        model = {
+            "name": name,
+            "size": size if isinstance(size, int) else 0,
+            "loaded": name in loaded,
+        }
+        running = loaded.get(name, {})
+        resident = running.get("size")
+        if type(resident) is int and resident >= 0:
+            model["resident"] = resident
+        for details in (running.get("details"), entry.get("details")):
+            if not isinstance(details, dict):
+                continue
+            for key, field in (
+                ("family", "family"), ("quant", "quantization_level"), ("params", "parameter_size")
+            ):
+                if isinstance(details.get(field), str) and details[field].strip():
+                    model[key] = details[field].strip()
+        result["models"].append(model)
     return result
 
 
@@ -142,6 +156,45 @@ def _check_local(name):
         raise ProviderError("Remote Ollama aliases cannot be used as local models.")
     if meta.get("capabilities") and "completion" not in meta["capabilities"]:
         raise ProviderError("The selected Ollama model does not support chat.")
+    return meta
+
+
+def _experts(info, report):
+    """Report GGUF architecture counts, never guessed per-token routing decisions."""
+    for key in info:
+        if key != "expert_count" and not key.endswith(".expert_count"):
+            continue
+        prefix = key[:-len("expert_count")]
+        total, used = info[key], info.get(prefix + "expert_used_count")
+        if type(total) is not int or type(used) is not int or not 0 < used <= total:
+            continue
+        label = f"{used} of {total} routed experts per token"
+        shared = info.get(prefix + "expert_shared_count", info.get(prefix + "shared_expert_count"))
+        if type(shared) is int and shared >= 0:
+            label += f" · {shared} shared"
+        report("experts", label)
+        return
+
+
+def _metrics(chunk, report):
+    """Ollama timings are in nanoseconds. Generation rate excludes loading and prompt evaluation."""
+    values = {k: v for k, v in chunk.items() if type(v) is int and v >= 0}
+    fields = []
+    if "eval_count" in values:
+        tokens = values["eval_count"]
+        fields.append(f"{tokens} generated tokens")
+        if values.get("eval_duration"):
+            fields.append(f"{tokens * 1_000_000_000 / values['eval_duration']:.1f} tokens/s")
+    if "total_duration" in values:
+        fields.append(f"{values['total_duration'] / 1_000_000_000:.2f}s total")
+    elif "eval_duration" in values and values["eval_duration"]:
+        fields.append(f"{values['eval_duration'] / 1_000_000_000:.2f}s generation")
+    if "load_duration" in values:
+        fields.append(f"{values['load_duration'] / 1_000_000_000:.2f}s load")
+    if "prompt_eval_count" in values:
+        fields.append(f"{values['prompt_eval_count']} prompt tokens")
+    if fields:
+        report("metrics", " · ".join(fields))
 
 
 def pull(name, emit, cancel):
@@ -217,7 +270,7 @@ def _final(provider, obj):
                 yield part["text"]
 
 
-def _chunks(model, response, stream, cancel):
+def _chunks(model, response, stream, cancel, limit=None, report=None):
     if model not in _CLOUD:
         for raw in response if stream else [response.read()]:
             _check(cancel)
@@ -228,8 +281,20 @@ def _chunks(model, response, stream, cancel):
                 raise ProviderError("Unexpected remote response from Ollama.")
             yield chunk.get("message", {}).get("content", "")
             if chunk.get("done") is True:
-                if chunk.get("done_reason") == "length":
+                _check(cancel)
+                if report:
+                    _metrics(chunk, report)
+                reason, count = chunk.get("done_reason"), chunk.get("eval_count")
+                capped = type(limit) is int and limit > 0
+                if reason == "length" and not capped:
                     raise ProviderError("Ollama reached its output limit.")
+                if capped and (
+                    reason == "length" or (not reason and type(count) is int and count >= limit)
+                ):
+                    note = f"Reached the {limit}-token output limit. Ask me to continue."
+                    if report:
+                        report("limit", note)
+                    yield f"\n\n[{note}]"
                 return
     elif not stream:
         yield from _final(model, _decode(response.read()))
@@ -254,7 +319,7 @@ def _chunks(model, response, stream, cancel):
     raise ProviderError("Response ended before the provider confirmed completion.")
 
 
-def chat(model, messages, stream, emit, cancel):
+def chat(model, messages, stream, emit, cancel, *, plan=None, report=None):
     """Dispatch exactly one generation. Only visible text reaches the caller."""
     _check(cancel)
     if not isinstance(model, str) or not isinstance(messages, list) or not messages:
@@ -268,10 +333,16 @@ def chat(model, messages, stream, emit, cancel):
         ):
             raise ProviderError("Only user and assistant text messages are supported.")
         clean.append({"role": msg["role"], "content": msg["content"]})
+    limit = None
     if model in _CLOUD:
         url, body, headers = _cloud_request(model, clean, bool(stream))
     else:
-        _check_local(model)
+        meta = _check_local(model)
+        info = meta.get("model_info")
+        if not isinstance(info, dict):
+            info = {}
+        if report:
+            _experts(info, report)
         url, headers = _OLLAMA + "chat", {}
         body = {
             "model": model,
@@ -279,10 +350,21 @@ def chat(model, messages, stream, emit, cancel):
             "messages": clean,
             "options": {"num_ctx": 4096},
         }
+        if plan is not None:
+            body.update(options=plan["options"], keep_alive=plan["keep_alive"], truncate=False)
+            limit = plan["options"].get("num_predict")
+            # Other Qwen releases may require thinking even in economy mode.
+            base, _, tag = model.lower().partition(":")
+            if (
+                plan.get("economy") and base == "qwen3"
+                and info.get("general.architecture", "qwen3") in ("qwen3", "qwen3moe")
+                and "thinking" not in tag and "instruct" not in tag
+            ):
+                body["think"] = False
     _check(cancel)
     parts = []
     with _open(url, body, headers) as response:
-        for part in _chunks(model, response, stream, cancel):
+        for part in _chunks(model, response, stream, cancel, limit, report):
             _check(cancel)
             if not isinstance(part, str):
                 raise ProviderError("Received invalid message content.")

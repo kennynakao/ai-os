@@ -21,6 +21,11 @@ class WorkspaceTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.home = folder.name
+        sensor = patch("system.compute.hardware", return_value=dict(
+            cpu_count=8, ram_total=16 << 30, ram_available=8 << 30,
+            thermal="nominal", temp_c=None, source="test"))
+        sensor.start()
+        self.addCleanup(sensor.stop)
         self.catalog = {"online": True, "models": [], "cloud": ["openai", "anthropic"]}
         for name, result in (
             ("inventory", self.catalog),
@@ -213,7 +218,7 @@ class WorkspaceTests(unittest.TestCase):
         self.use_local()
         entered, release = threading.Event(), threading.Event()
 
-        def blocked(model, messages, stream, emit, cancel):
+        def blocked(model, messages, stream, emit, cancel, **kwargs):
             emit("partial")
             entered.set()
             if not release.wait(5):
@@ -289,3 +294,102 @@ class WorkspaceTests(unittest.TestCase):
         self.request("refresh", {})
         self.inventory.assert_called()
         self.chat.assert_not_called()
+
+    def test_chat_edits_order_restart_and_deletion(self):
+        self.use_local()
+        first = self.request("submit", {"prompt": "First question"})
+        self.wait(first)
+        other = self.request("submit", {"prompt": "Another conversation"})
+        self.wait(other)
+        cid = first["chat"]
+        self.assertEqual(self.request("state")["chats"][0]["id"], other["chat"])
+        self.assertEqual(self.request("chat", {"id": cid, "title": "  My notes  "}), {})
+        self.request("chat", {"id": cid, "pinned": True})
+        self.restart()
+        saved, recent = self.request("state")["chats"]
+        self.assertEqual(saved["id"], cid)
+        self.assertEqual(saved["title"], "My notes")
+        self.assertIs(saved["pinned"], True)
+        self.assertIs(recent["pinned"], False)
+        self.assertEqual(self.request("messages/" + cid)[0]["question"], "First question")
+        self.request("chat", {"id": cid, "pinned": False})
+        self.assertEqual(self.request("state")["chats"][1], dict(saved, pinned=False))
+        self.request("chat", {"id": cid, "title": ""})
+        follow = self.request("submit", {"chat": cid, "prompt": "Continue"})
+        self.wait(follow)
+        latest = self.request("state")["chats"][0]
+        self.assertEqual(latest["title"], "First question")
+        self.assertEqual(latest["count"], 2)
+        self.assertEqual(latest["updated"], self.job(follow)["updated"])
+        self.request("chat", {"id": cid, "title": "Private label", "pinned": True})
+        self.request("delete", {"kind": "chat", "id": cid})
+        self.request("chat", {"id": cid, "pinned": True}, status=400)
+        self.assertEqual(self.request("messages/" + cid), [])
+        self.assertEqual(self.request("state")["chats"], [recent])
+        self.wait(self.request("submit", {"chat": cid, "prompt": "Fresh conversation"}))
+        fresh = self.request("state")["chats"][0]
+        self.assertEqual(fresh["title"], "Fresh conversation")
+        self.assertIs(fresh["pinned"], False)
+
+    def test_chat_metadata_validation_and_download_exclusion(self):
+        store = self.engine.store
+        chat, download = uid(), uid()
+        store.new_job(chat, "hi", "test")
+        store.new_job(download, "Install test", "test", "download")
+        self.assertEqual([c["id"] for c in self.request("state")["chats"]], [chat])
+        self.request("chat", {"id": chat, "title": "a" * 100})
+        for body in (
+            {}, {"title": "Need an id"}, {"id": chat}, {"id": uid(), "pinned": True},
+            {"id": download, "title": "Not a chat"}, {"id": "invalid", "title": "Test"},
+            {"id": chat, "pinned": 1}, {"id": chat, "pinned": "true"},
+            {"id": chat, "pinned": None}, {"id": chat, "title": "two\nlines"},
+            {"id": chat, "title": "bad\0name"}, {"id": chat, "title": "a" * 101},
+            {"id": chat, "title": []}, {"id": chat, "title": None},
+            {"id": chat, "title": "Rejected", "pinned": 0},
+            {"id": chat, "title": "Rejected", "status": "done"},
+        ):
+            with self.subTest(body=body):
+                self.request("chat", body, status=400)
+        self.request("chat", {"id": chat, "pinned": True}, workspace=False, status=403)
+        row = self.request("state")["chats"][0]
+        self.assertEqual(row["title"], "a" * 100)
+        self.assertIs(row["pinned"], False)
+
+    def test_old_chats_retain_per_turn_harness_and_complete_event_history(self):
+        self.use_local()
+        fid = self.upload("notes.md", "These are my source notes.")
+        initial = self.request(
+            "submit", {"prompt": "x" * 110 + "hidden tail", "files": [fid], "harness": "research"}
+        )
+        self.wait(initial)
+        cid = initial["chat"]
+        follow = self.request("submit", {"chat": cid, "prompt": "Separate turn", "harness": "editor"})
+        self.wait(follow)
+        with self.engine.store.connect() as db:
+            # Simulate opening a workspace predating chat metadata, with a full job feed.
+            db.execute("DROP TABLE chat_prefs")
+            db.executemany(
+                """INSERT INTO jobs VALUES(?,?,?,'','test','done','',?,?,'chat')""",
+                [(uid(), uid(), "Recent", 2e10 + i, 2e10 + i) for i in range(201)],
+            )
+        self.restart()
+        state = self.request("state")
+        self.assertEqual(len(state["jobs"]), 200)
+        self.assertEqual(state["events"], [])
+        self.assertEqual(len(state["chats"]), 202)
+        summary = state["chats"][-1]
+        self.assertEqual(set(summary), {"id", "title", "updated", "count", "pinned"})
+        self.assertEqual((summary["id"], summary["title"], summary["count"]), (cid, "x" * 100, 2))
+        for value in ["hidden tail", "Successful reply", "Separate turn", "my source notes"]:
+            self.assertNotIn(value, json.dumps(state))
+        turns = self.request("messages/" + cid)
+        self.assertEqual([t["harness"] for t in turns], ["research", "editor"])
+        for turn in turns:
+            events = turn["events"]
+            self.assertTrue(events)
+            self.assertTrue(all(event["job"] == turn["id"] for event in events))
+            self.assertEqual(events, sorted(events, key=lambda event: event["id"]))
+        self.assertEqual([e["asset"] for e in turns[0]["events"] if e["action"] == "read"], [fid])
+        self.assertNotIn(fid, json.dumps(turns[1]))
+        self.request("chat", {"id": cid, "pinned": True})
+        self.assertEqual(self.request("state")["chats"][0]["id"], cid)

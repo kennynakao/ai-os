@@ -1,45 +1,92 @@
 'use strict';
 const get = (id) => document.getElementById(id);
-let client,
-  retryTimer,
-  active = false,
-  scale = true;
-function connected(value) {
-  active = value;
-  if (!value) get('waiting').hidden = false;
-  for (const id of ['terminal', 'switch', 'fit']) get(id).disabled = !value;
+const superKey = [0xffeb, 'MetaLeft'];
+const altKey = [0xffe9, 'AltLeft'];
+const shortcuts = {
+  search: [superKey, [0x20, 'Space']],
+  chat: [superKey, [0xff0d, 'Enter']],
+  browser: [superKey, [0x62, 'KeyB']],
+  files: [superKey, [0x65, 'KeyE']],
+  terminal: [[0xffe3, 'ControlLeft'], altKey, [0x74, 'KeyT']],
+  switch: [altKey, [0xff09, 'Tab']],
+};
+
+let RFB, client, timer, scale = true, connected = false;
+const initialHint = 'Keep the launcher window open while you use the desktop.';
+function status(label, title, message, hint, paused = false) {
+  get('connection').textContent = label;
+  get('headline').textContent = title;
+  if (get('status').textContent !== message) get('status').textContent = message;
+  get('hint').textContent = hint;
+  get('waiting').classList.toggle('paused', paused);
+  get('reveal').hidden = !connected;
+  get('reconnect').hidden = !paused || connected || !RFB;
+  const packages = message.match(/(\d+) of (\d+)/);
+  get('progress').hidden = !packages;
+  if (packages) {
+    get('progress').max = Number(packages[2]);
+    get('progress').value = Number(packages[1]);
+  }
 }
 function reveal() {
+  if (!connected) return;
   get('waiting').hidden = true;
-  client.focus();
+  if (get('panel').hidden) client.focus();
 }
 get('reveal').onclick = reveal;
+
 async function bootStatus(rfb) {
-  if (client !== rfb || !active || get('waiting').hidden) return;
+  let stage;
   try {
-    const response = await fetch('/boot', {cache: 'no-store'});
-    const stage = await response.text();
-    if (client !== rfb || !active) return;
-    if (!response.ok || stage === 'ready') return reveal();
-    get('status').textContent = stage;
-    get('reveal').hidden = false;
+    const response = await fetch('/boot', {cache: 'no-store', signal: AbortSignal.timeout(4000)});
+    if (response.ok) stage = (await response.text()).trim();
   } catch {
-    get('status').textContent = 'Waiting for the virtual machine…';
+    // The display may still work if the boot status request fails.
   }
-  setTimeout(() => bootStatus(rfb), 1200);
+  if (client !== rfb || !connected) return;
+  if (stage === 'ready') {
+    get('connection').textContent = 'Connected';
+    for (const id of Object.keys(shortcuts)) get(id).disabled = false;
+    if (!get('waiting').hidden) reveal();
+    return;
+  }
+  if (stage?.startsWith('Boot stopped')) {
+    status('Stopped', 'Linux couldn’t start', stage, 'Restart Desktop.command after fixing the error.', true);
+    return;
+  }
+  const hint = /install|first boot/i.test(stage)
+    ? 'The first setup can take several minutes. Later starts reuse this installation.'
+    : initialHint;
+  status('Starting', 'Linux desktop', stage || 'Checking startup progress…', hint);
+  timer = setTimeout(() => bootStatus(rfb), 1200);
 }
-function controls(visible) {
-  get('panel').hidden = !visible;
-  get('handle').setAttribute('aria-expanded', String(visible));
-  if (!visible && active) client.focus();
-}
-function connect(RFB) {
-  clearTimeout(retryTimer);
+
+// Invalidate the old session before disconnecting it. A late event or boot
+// response must never hide the current display or start a second retry loop.
+function reset() {
+  clearTimeout(timer);
   const old = client;
   client = null;
+  connected = false;
   if (old) old.disconnect();
-  connected(false);
   get('screen').replaceChildren();
+  get('waiting').hidden = false;
+  for (const id of Object.keys(shortcuts)) get(id).disabled = true;
+}
+function offline() {
+  reset();
+  status(
+    'Offline',
+    'Desktop disconnected',
+    'Open Desktop.command on your Mac to start Linux.',
+    'This tab reconnects automatically while it’s open.',
+    true,
+  );
+  timer = setTimeout(() => connect(true), 5000);
+}
+function connect(retrying = false) {
+  reset();
+  if (!retrying) status('Connecting', 'Linux desktop', 'Connecting to your Mac…', initialHint);
   const rfb = new RFB(get('screen'), 'ws://' + location.host + '/rfb', {
     shared: true,
     wsProtocols: ['binary'],
@@ -49,66 +96,85 @@ function connect(RFB) {
   rfb.resizeSession = false;
   rfb.qualityLevel = 9;
   rfb.compressionLevel = 1;
-  rfb.background = '#100d18';
+  rfb.background = '#191919';
+  timer = setTimeout(offline, 12000);
   rfb.addEventListener('connect', () => {
     if (client !== rfb) return;
-    connected(true);
+    clearTimeout(timer);
+    connected = true;
+    status('Starting', 'Linux desktop', 'Checking startup progress…', initialHint);
     bootStatus(rfb);
   });
   rfb.addEventListener('disconnect', () => {
-    if (client !== rfb) return;
-    connected(false);
-    get('status').textContent = 'Waiting for the local virtual machine…';
-    retryTimer = setTimeout(() => connect(RFB), 3000);
+    if (client === rfb) offline();
   });
 }
-get('handle').onclick = () => controls(get('panel').hidden);
-get('screen').addEventListener('pointerdown', () => {
-  if (!get('panel').hidden) controls(false);
+
+function controls(visible) {
+  get('panel').hidden = !visible;
+  get('handle').setAttribute('aria-expanded', String(visible));
+  if (visible) get('close').focus();
+  else if (connected && get('waiting').hidden) client.focus();
+  else get('handle').focus();
+}
+get('handle').onclick = () => controls(true);
+get('close').onclick = () => controls(false);
+document.addEventListener('pointerdown', (event) => {
+  if (!get('panel').hidden && !get('controls').contains(event.target)) controls(false);
 });
-document.addEventListener(
-  'keydown',
-  (event) => {
-    if (!get('panel').hidden && event.key === 'Escape') {
-      event.stopPropagation();
-      event.preventDefault();
-      controls(false);
-    }
-  },
-  true,
-);
+document.addEventListener('keydown', (event) => {
+  if (!get('panel').hidden && event.key === 'Escape') {
+    event.stopPropagation();
+    event.preventDefault();
+    controls(false);
+  }
+}, true);
+
 get('full').hidden = !document.fullscreenEnabled;
 get('full').onclick = async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
     else await document.documentElement.requestFullscreen();
+    controls(false);
   } catch {
     get('full').hidden = true;
   }
-  controls(false);
 };
 document.addEventListener('fullscreenchange', () => {
-  get('full').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+  get('full-label').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
 });
-get('fit').onclick = () => {
-  scale = !scale;
-  client.scaleViewport = scale;
-  get('fit').textContent = scale ? 'Actual size' : 'Fit to window';
-  controls(false);
-};
-function chord(keys) {
-  controls(false);
-  if (!active) return;
-  for (const [sym, code] of keys) client.sendKey(sym, code, true);
-  for (const [sym, code] of keys.reverse()) client.sendKey(sym, code, false);
+for (const id of ['fit', 'actual']) {
+  get(id).onclick = () => {
+    scale = id === 'fit';
+    if (client) client.scaleViewport = scale;
+    get('fit').setAttribute('aria-pressed', String(scale));
+    get('actual').setAttribute('aria-pressed', String(!scale));
+    controls(false);
+  };
 }
-const alt = [0xffe9, 'AltLeft'];
-get('terminal').onclick = () => chord([[0xffe3, 'ControlLeft'], alt, [0x74, 'KeyT']]);
-get('switch').onclick = () => chord([alt, [0xff09, 'Tab']]);
-get('retry').onclick = () => location.reload();
-connected(false);
+for (const [id, keys] of Object.entries(shortcuts)) {
+  get(id).onclick = () => {
+    if (!connected || get(id).disabled) return;
+    controls(false);
+    for (const [sym, code] of keys) client.sendKey(sym, code, true);
+    for (const [sym, code] of [...keys].reverse()) client.sendKey(sym, code, false);
+  };
+}
+get('retry').onclick = get('reconnect').onclick = () => {
+  controls(false);
+  connect();
+};
 Promise.resolve(window.RFBReady)
-  .then(connect)
+  .then((driver) => {
+    if (typeof driver !== 'function') throw new Error('Missing desktop viewer');
+    RFB = driver;
+    get('retry').disabled = false;
+    connect();
+  })
   .catch(() => {
-    get('status').textContent = 'The viewer could not start. Run ./vm/setup-viewer.sh and reload.';
+    RFB = null;
+    reset();
+    get('retry').disabled = true;
+    status('Unavailable', 'Viewer unavailable', 'The desktop viewer could not load.',
+      'Run ./vm/setup-viewer.sh in the project folder and reload this tab.', true);
   });

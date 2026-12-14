@@ -1,0 +1,185 @@
+#task-filters,
+.inspector-storage,
+.inspector-storage span,
+.inspector-step,
+.inspector-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#task-filters,
+.inspector-storage {
+  flex-wrap: wrap;
+  color: var(--dim);
+  font-size: 13px;
+}
+#task-filters {
+  gap: 4px;
+}
+#task-filters button {
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 20px;
+}
+#task-filters button[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--pale);
+  font-weight: 550;
+}
+#task-filters span,
+.inspector-step time {
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.inspector-storage {
+  gap: 2px 22px;
+}
+.inspector-sizes {
+  height: 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--warm);
+  margin-bottom: 7px;
+}
+.inspector-sizes span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  background: var(--ink);
+}
+.inspector-storage button {
+  padding: 6px 4px;
+  gap: 8px;
+}
+.inspector-storage span .svg {
+  color: var(--ink);
+}
+.inspector-storage button .svg:first-child {
+  color: var(--warm);
+}
+.inspector-storage strong {
+  font-weight: 550;
+  color: var(--ink);
+}
+.inspector-list {
+  margin: 0 -10px;
+}
+.row.inspector-row {
+  padding: 13px 10px;
+  gap: 12px;
+  border-radius: 10px;
+  border: 0;
+  flex-wrap: nowrap;
+}
+.inspector-row .svg {
+  color: var(--dim);
+}
+.inspector-row .tag {
+  text-transform: capitalize;
+}
+.inspector-row small {
+  white-space: normal;
+}
+.inspector-row progress {
+  display: block;
+  width: 100%;
+  max-width: 260px;
+  margin-top: 7px;
+  height: 6px;
+}
+.inspector-step,
+.inspector-title {
+  justify-content: space-between;
+  align-items: baseline;
+}
+.inspector-title {
+  margin: 17px 0 5px;
+  line-height: 1.5;
+}
+.inspector-title strong {
+  font-size: 16px;
+  font-weight: 550;
+}
+.inspector-actions {
+  margin: 16px 0 24px;
+}
+.inspector-timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.inspector-timeline li {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 14px;
+  position: relative;
+  padding-bottom: 18px;
+}
+.inspector-timeline li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  width: 1px;
+  background: var(--line);
+  inset: 25px auto 4px 9px;
+}
+.inspector-timeline li > .svg {
+  margin-top: 1px;
+  color: var(--dim);
+}
+.inspector-timeline li:last-child {
+  padding-bottom: 0;
+}
+.inspector-step {
+  line-height: 1.5;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.inspector-step strong {
+  font-weight: 550;
+}
+.inspector-timeline p,
+.inspector-link {
+  font-size: 13px;
+  line-height: 1.5;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.inspector-link {
+  background: var(--wash);
+  min-height: 30px;
+  padding: 5px 9px;
+  gap: 7px;
+  max-width: 100%;
+  margin-right: 5px;
+}
+.inspector-link:hover {
+  background: var(--line);
+}
+.inspector-link .svg {
+  width: 15px;
+  height: 15px;
+  color: var(--dim);
+}
+.inspector-preview summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.inspector-preview pre {
+  max-height: min(25dvh, 200px);
+  white-space: pre-wrap;
+  overflow: auto;
+  padding: 13px;
+  background: var(--panel);
+}
+@media (max-width: 520px) {
+  .row.inspector-row {
+    gap: 8px;
+  }
+  .row.inspector-row > .svg:last-child {
+    display: none;
+  }
+  #task-filters button {
+    padding-inline: 9px;
+  }
+}

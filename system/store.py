@@ -23,6 +23,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS files(
                   id TEXT PRIMARY KEY, name TEXT, size INTEGER, content TEXT, created REAL);
                 CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS chat_prefs(
+                  chat TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',
+                  pinned INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS jobs(
                   id TEXT PRIMARY KEY, chat TEXT, question TEXT, answer TEXT, model TEXT,
                   status TEXT, reason TEXT, created REAL, updated REAL, kind TEXT);
@@ -32,6 +35,7 @@ class Store:
                 CREATE INDEX IF NOT EXISTS event_job ON events(job);
                 CREATE INDEX IF NOT EXISTS event_file ON events(asset);
                 CREATE INDEX IF NOT EXISTS by_chat ON jobs(chat,created);
+                CREATE INDEX IF NOT EXISTS chat_updates ON jobs(chat,updated) WHERE kind='chat';
                 UPDATE jobs SET status='interrupted' WHERE status IN ('running','approval','queued','stopping');
             """)
 
@@ -55,14 +59,17 @@ class Store:
                 **{r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM prefs")},
             }
 
-    def set_prefs(self, stream, cloud):
+    def set_prefs(self, stream, cloud, compute=None):
         if type(stream) is not bool or cloud not in ("off", "ask"):
             raise ValueError("Invalid preferences.")
+        changes = {"stream": stream, "cloud": cloud}
+        if compute is not None:
+            if compute not in ("auto", "eco", "experts"):
+                raise ValueError("Choose a valid local inference preference.")
+            changes["compute"] = compute
         with self.connect() as db:
-            db.executemany(
-                "REPLACE INTO prefs VALUES (?,?)",
-                [("stream", json.dumps(stream)), ("cloud", json.dumps(cloud))],
-            )
+            db.executemany("REPLACE INTO prefs VALUES (?,?)",
+                           [(k, json.dumps(v)) for k, v in changes.items()])
 
     def upload(self, name, content):
         if (
@@ -127,8 +134,54 @@ class Store:
                 for key, role in [("question", "user"), ("answer", "assistant")]
             ]
 
+    def edit_chat(self, chat, changes):
+        if not changes or set(changes) - {"title", "pinned"}:
+            raise ValueError("Change the chat title or pinned status.")
+        title, pinned = changes.get("title"), changes.get("pinned")
+        if "title" in changes:
+            if (
+                not isinstance(title, str)
+                or len(title) > 100
+                or any(ord(c) < 32 or 127 <= ord(c) < 160 or c in "\u2028\u2029" for c in title)
+            ):
+                raise ValueError("Use one line of up to 100 characters for the chat title.")
+            title = title.strip()
+        if "pinned" in changes and type(pinned) is not bool:
+            raise ValueError("Pinned must be true or false.")
+        with self.connect() as db:
+            # Keep the existence check and update atomic with respect to chat deletion.
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute(
+                "SELECT 1 FROM jobs WHERE chat=? AND kind='chat' LIMIT 1", (chat,)
+            ).fetchone():
+                raise ValueError("Chat no longer available.")
+            db.execute("INSERT OR IGNORE INTO chat_prefs(chat) VALUES (?)", (chat,))
+            db.execute(
+                """UPDATE chat_prefs SET title=coalesce(?,title),
+                   pinned=coalesce(?,pinned) WHERE chat=?""",
+                (title, pinned, chat),
+            )
+
     def state(self):
         with self.connect() as db:
+            db.execute("BEGIN")
+            # The activity feed is bounded. History includes every conversation,
+            # even when later messages have pushed its first turn out of that feed.
+            chats = [
+                dict(row, pinned=bool(row["pinned"]))
+                for row in db.execute("""
+                    WITH threads AS (
+                        SELECT chat AS id, max(updated) AS updated, count(*) AS count
+                        FROM jobs WHERE kind='chat' GROUP BY chat
+                    )
+                    SELECT t.id, coalesce(nullif(p.title, ''), (
+                        SELECT substr(question,1,100) FROM jobs
+                        WHERE chat=t.id AND kind='chat' ORDER BY created,rowid LIMIT 1
+                    )) AS title, t.updated, coalesce(p.pinned,0) AS pinned, t.count
+                    FROM threads t LEFT JOIN chat_prefs p ON p.chat=t.id
+                    ORDER BY pinned DESC, t.updated DESC, t.id
+                """)
+            ]
             files = [
                 dict(row)
                 for row in db.execute("""SELECT id,name,size,created FROM files
@@ -137,14 +190,17 @@ class Store:
             jobs = [
                 dict(row)
                 for row in db.execute("""SELECT id,chat,model,status,kind,reason,created,
-               updated,substr(question,1,100) AS title FROM jobs ORDER BY created DESC LIMIT 200""")
+               updated,substr(question,1,100) AS title FROM jobs
+               ORDER BY created DESC,rowid DESC LIMIT 200""")
             ]
             events = [
                 dict(row)
                 for row in db.execute("""SELECT * FROM events
-                WHERE job IN (SELECT id FROM jobs ORDER BY created DESC LIMIT 200) ORDER BY id""")
+                WHERE job IN (SELECT id FROM jobs ORDER BY created DESC,rowid DESC LIMIT 200)
+                ORDER BY id""")
             ]
         return dict(
+            chats=chats,
             files=files,
             jobs=jobs,
             events=events,
@@ -154,10 +210,21 @@ class Store:
 
     def messages(self, chat):
         with self.connect() as db:
-            return [
-                dict(row)
-                for row in db.execute("SELECT * FROM jobs WHERE chat=? ORDER BY created", (chat,))
-            ]
+            db.execute("BEGIN")
+            turns = {
+                row["id"]: dict(row, events=[])
+                for row in db.execute(
+                    "SELECT * FROM jobs WHERE chat=? AND kind='chat' ORDER BY created,rowid",
+                    (chat,),
+                )
+            }
+            for event in db.execute(
+                """SELECT e.* FROM events e JOIN jobs j ON j.id=e.job
+                   WHERE j.chat=? AND j.kind='chat' ORDER BY e.id""",
+                (chat,),
+            ):
+                turns[event["job"]]["events"].append(dict(event))
+            return list(turns.values())
 
     def file_events(self, fid):
         with self.connect() as db:
@@ -176,6 +243,7 @@ class Store:
             if key == "file":
                 db.execute("DELETE FROM files WHERE id=?", (value,))
             elif key == "chat":
-                db.execute("DELETE FROM jobs WHERE chat=?", (value,))
+                db.execute("DELETE FROM chat_prefs WHERE chat=?", (value,))
+                db.execute("DELETE FROM jobs WHERE chat=? AND kind='chat'", (value,))
             else:
                 raise ValueError("Unknown record.")

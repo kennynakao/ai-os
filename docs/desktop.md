@@ -12,11 +12,24 @@ The launcher opens [the local Linux display](http://127.0.0.1:8790/). It connect
 
 ## Using the desktop
 
-- Use the dock to open Chat, Chromium, Files, Terminal, the text editor, Settings and the application finder. Use the viewer controls for full screen, a terminal shortcut or switching windows.
+- Use the dock to open Chat, Chromium, Files, Terminal, the text editor, Settings and the application finder. Open the small control handle on the right edge to search apps, launch Chat, Browser, Files or Terminal, switch windows, resize the display or reconnect. The Applications menu has shortcuts directly to Models, Activity, Data map and AI OS Settings.
 - Inside Linux, open a terminal and run `cd /opt/ai-os && . .venv/bin/activate` to access the guest Python environment. The shipped service and interpreter are read-only to the desktop user. Put your own files under your Linux home directory.
 - The Mac and VM have separate conversations and files. A relay inside QEMU lets the guest use the Mac's local Ollama API. Model downloads from the guest consume space on the Mac. Run `./scripts/local-ollama.sh setup` on the Mac to install a small Qwen model, or run a local Ollama server of your own. Use `./Desktop.command --no-host-model` to omit the relay. The guest still has outbound network access.
 - Save your work before stopping. Keep the launching Terminal open while working. Press Control+C there to request shutdown. Closing a browser tab disconnects the display and leaves the VM running.
 - On this preview, use a trusted single-user Mac. Display ports 8790 and 5905 listen on loopback. Local processes can access the display without a password. Avoid sharing those ports or running untrusted software in the guest.
+
+## Keyboard shortcuts inside Xfce
+
+| Action | Shortcut |
+| --- | --- |
+| Search apps | Super+Space or Alt+F3 |
+| AI OS Chat | Super+Return |
+| Files | Super+E |
+| Browser | Super+B |
+| Terminal | Control+Alt+T |
+| Switch windows | Alt+Tab |
+
+Use the viewer menu if macOS or a browser takes a shortcut first. Existing custom shortcuts are preserved. Inside Chat, Control+K opens workspace search. [Local performance](efficiency.md) uses the Mac measurements supplied by the viewer when a QEMU guest connects to Mac Ollama.
 
 ## Boot details and diagnostics
 

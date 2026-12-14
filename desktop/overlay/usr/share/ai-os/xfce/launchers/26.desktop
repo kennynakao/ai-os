@@ -1,8 +1,8 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Applications
-Comment=Search installed applications
+Name=Search apps
+Comment=Find an app by name with Super+Space or Alt+F3
 Icon=/usr/share/ai-os/icons/apps.svg
 Exec=xfce4-appfinder
 Terminal=false

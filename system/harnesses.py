@@ -50,7 +50,7 @@ def validate(key, file_count):
     return harness
 
 
-def prepare(key, prompt, files, remote=False):
+def prepare(key, prompt, files, remote=False, limit=LOCAL_LIMIT):
     """Return the exact outgoing message and a metadata-only record of work."""
     if key == "editor":
         return _edit(prompt, files, remote)
@@ -67,7 +67,7 @@ def prepare(key, prompt, files, remote=False):
     )
     headings = [f"Source {i} · {f['name']}" for i, f in enumerate(files, 1)]
     footer = "Question\n" + prompt
-    limit = 32000 if remote else LOCAL_LIMIT
+    limit = 32000 if remote else limit
     overhead = len(header) + len(footer) + sum(map(len, headings)) + 3 * len(files) + 2
     budget = (limit - overhead) // len(files)
     data = []

@@ -2,7 +2,7 @@
 
 AI OS is a Linux desktop preview with local AI chat, an installed-model picker, four built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
 
-**[Download the preview](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0)** · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
+**[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.3.0)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
 ## Run it on a Mac
 
@@ -21,6 +21,12 @@ For a menu that also opens the local environment or connects to a Pi, run `./com
 
 On another laptop run `python3 companion/aios.py start`. You can use file search without a model. Install a local Ollama runtime to generate answers. The workspace and Ollama are separate processes.
 
+## Find things quickly
+
+Press **Command+K** on macOS or **Control+K** on Linux to search pages, chats, files, installed models and harness skills. The history drawer groups chats by date. Use the three dots beside a title to rename, pin or delete it. Drafts stay in the current tab across page changes and reloads, including the selected model, harness and file references. Closing the tab ends the session subject to browser recovery settings.
+
+Open **Settings → Local performance** to see the inference host's available memory estimate, thermal pressure and next local request limits. Choose **Economy** to reduce work or **Prefer experts** to prioritize an installed native mixture-of-experts model when using Auto. The 834 MB Granite 3.1 MoE Q4_K_M is in the library. Each device downloads models separately unless it uses the Mac relay. The [efficiency guide](docs/efficiency.md) covers model sizing, heat management and a reproducible benchmark.
+
 ## Try a task
 
 1. Start a new chat. Choose **Auto** or an installed model. **Library** shows which models are installed or loaded. Download an additional model only if the host has space for it.
@@ -32,7 +38,7 @@ On another laptop run `python3 companion/aios.py start`. You can use file search
 
 ## Raspberry Pi 4 and 5
 
-Use [the image and setup instructions](docs/raspberry-pi.md) to set up a board with a monitor, keyboard and mouse. Open AI OS Chat from the application menu. The image does not contain a preset password, cloud API keys, personal data or model weights. File search runs immediately. Install Ollama separately on the Pi for generative local chat.
+The prebuilt Pi image is still version 0.2. The source tree has the new workspace and thermal controls. Use [the image and setup instructions](docs/raspberry-pi.md) to set up a board with a monitor, keyboard and mouse. Open AI OS Chat from the application menu. The image does not contain a preset password, cloud API keys, personal data or model weights. File search runs immediately. Install Ollama separately on the Pi for generative local chat.
 
 Once SSH is ready, use **companion/Connect.command**, or use these commands from the laptop in separate terminals. Replace the SSH destination with your own.
 
@@ -47,7 +53,7 @@ The forwarded workspace opens on [port 8766](http://127.0.0.1:8766/). The Pi vir
 
 | Component | Behavior in this preview |
 | --- | --- |
-| Local router | Auto prefers an already loaded Ollama model, then a small installed model. The local input budget is a character heuristic. A pinned model stays fixed. |
+| Local router | Auto checks model size, RAM headroom and pressure. On compact devices it favors smaller models or a loaded compact MoE. Manual selection stays fixed and can be blocked by the same limits. |
 | Document workflow | Up to four UTF-8 text files, 250 KB each. For long local inputs, match passages by keyword overlap. Follow-ups can use recent chat turns. Attach the file again to reread it. |
 | Cloud | Off by default. In **Ask before cloud**, Auto can suggest a configured provider if no local model is available or the input exceeds 8,000 characters. Every such call requires approval of the displayed user message. The cloud request has no previous messages. |
 | Logs | The SQLite database stores prompts, answers, uploaded text, task metadata and events in the user's data directory. The overview shows the last 200 tasks. The event log records the app's actions, not every system process. |
@@ -61,7 +67,7 @@ Use this preview on a trusted single-user device. The service binds to loopback 
 
 ```sh
 python3 -m unittest discover -s tests -v
-node --check web/app.js
+for script in web/*.js; do node --check "$script"; done
 python3 vm/viewer.test.py
 python3 companion/aios.py start --no-browser
 ```

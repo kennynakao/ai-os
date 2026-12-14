@@ -3,11 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <meta name="theme-color" content="#16131f" />
+    <meta name="theme-color" content="#212121" />
     <title>AI OS · Workspace</title>
     <link rel="icon" href="/icon.svg" />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/inspector.css" />
     <script src="/app.js" defer></script>
+    <script src="/workspace.js" defer></script>
+    <script src="/inspector.js" defer></script>
   </head>
   <body>
     <div id="layout" class="compact">
@@ -27,7 +30,7 @@
           <button data-act="history" aria-label="Chat history" aria-controls="history" aria-expanded="false">
             <span data-icon="history"></span>
           </button>
-          <button data-act="tab" data-id="library" aria-label="Library">
+          <button data-act="tab" data-id="library" aria-label="Models &amp; harnesses">
             <span data-icon="library"></span>
           </button>
           <button
@@ -52,18 +55,25 @@
       <div id="scrim" data-act="dismiss" hidden></div>
       <section id="history" aria-label="Recent chats" hidden>
         <div class="line">
-          <h2>Recent chats</h2>
+          <h2>Chat history</h2>
           <span class="spacer"></span>
           <button type="button" data-act="dismiss" aria-label="Close history">
             <span data-icon="x"></span>
           </button>
         </div>
+        <label class="find-box">
+          <span data-icon="search"></span>
+          <input id="history-search" type="search" autocomplete="off" placeholder="Find a chat" aria-label="Find a chat" />
+        </label>
         <div id="recent" class="scroll"></div>
       </section>
       <main>
         <header>
           <strong class="wordmark">AI OS</strong><span class="separator"></span>
           <span id="viewTitle" class="cut">Chat</span><span class="spacer"></span>
+          <button class="quick" data-act="quick" aria-label="Search workspace" title="Search workspace" aria-keyshortcuts="Meta+K Control+K">
+            <span data-icon="search"></span><span class="quick-label">Search</span><kbd id="quick-key">⌘ K</kbd>
+          </button>
           <button
             class="device"
             data-act="tab"
@@ -85,12 +95,13 @@
             <span data-icon="expand"></span>
           </button>
         </header>
+        <div id="network" role="status" hidden>Reconnecting to AI OS… <button data-act="reconnect">Retry</button></div>
         <div id="pane" class="scroll"></div>
         <section id="composer" hidden>
           <form id="ask">
             <div class="attachments" id="attached"></div>
             <textarea
-              id="prompt"
+              id="prompt" aria-describedby="harness-note"
               maxlength="6000"
               rows="2"
               placeholder="Ask anything…"
@@ -107,10 +118,9 @@
               >
                 <span data-icon="paperclip"></span>
               </button>
-              <label class="model" title="Select a model"
-                ><span data-icon="layers"></span><span id="modelname">Auto</span><span data-icon="down"></span
-                ><select id="models" aria-label="Select a model"></select
-              ></label>
+              <button class="model" type="button" id="models" data-act="models" aria-label="Select model" aria-haspopup="dialog">
+                <span data-icon="layers"></span><span id="modelname">Auto</span><span data-icon="down"></span>
+              </button>
               <button
                 type="button"
                 class="model"
@@ -141,7 +151,8 @@
       id="picker"
       accept=".md,.txt,.csv,.tsv,.json,.py,.log,.html,.js,.css,.yaml,.yml,.xml"
     />
-    <dialog id="modal"><div id="inside"></div></dialog>
+    <div id="drop" hidden><span data-icon="file"></span><strong>Drop files to attach</strong><small>Up to four text files, 250 KB each</small></div>
+    <dialog id="modal" aria-labelledby="dialog-title"><div id="inside"></div></dialog>
     <div role="status" id="message" hidden></div>
   </body>
 </html>

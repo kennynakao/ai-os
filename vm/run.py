@@ -5,6 +5,7 @@ import argparse
 import fcntl
 import os
 import re
+import secrets
 import signal
 import shutil
 import socket
@@ -27,10 +28,12 @@ LOG = VM / "console.log"
 READY = VM / "guest-ready"
 
 
-def command(host_model):
+def command(host_model, relay_token=None):
     append = "console=tty0 console=ttyAMA0 rdinit=/aios-init loglevel=4 panic=1"
     if host_model:
         append += " aios.hostmodel=1"
+        if relay_token:
+            append += f" aios.sensors={relay_token}"
     # Relative paths avoid escaping a checkout name containing a comma in -drive.
     return [
         str(EXE),
@@ -162,6 +165,13 @@ def launch(no_browser, host_model):
     with viewer.ThreadingHTTPServer((viewer.HOST, 8790), viewer.Viewer) as server:
         server.rfb_port = 5905
         server.stage = "Starting the Linux kernel…"
+        server.relay_token = None
+        if host_model and sys.platform == "darwin":
+            sys.path.insert(0, str(ROOT))
+            from system import sensors
+
+            server.host_sample = sensors.sample
+            server.relay_token = secrets.token_hex(16)
         # Private named pipes never listen on a network port.
         for side in ("shutdown.in", "shutdown.out"):
             pipe = VM / side
@@ -171,7 +181,7 @@ def launch(no_browser, host_model):
                 raise SystemExit(f"Unexpected file at {pipe}")
         LOG.write_text("")
         with subprocess.Popen(
-            command(host_model),
+            command(host_model, server.relay_token),
             cwd=VM,
             start_new_session=True,
             stdin=subprocess.PIPE,

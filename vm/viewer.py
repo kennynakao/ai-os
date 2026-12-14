@@ -6,7 +6,9 @@ import base64
 import contextlib
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
+import secrets
 import socket
 import struct
 import threading
@@ -14,6 +16,7 @@ import threading
 HERE = Path(__file__).resolve().parent
 RUNTIME = HERE.parent / ".runtime" / "remote"
 HOST = "127.0.0.1"
+SENSOR_FIELDS = ("ram_total", "ram_available", "cpu_count", "temp_c", "thermal", "source")
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 FILES = {
     "/": (HERE / "viewer.html", "text/html"),
@@ -124,6 +127,22 @@ class Viewer(BaseHTTPRequestHandler):
         if self.path == "/boot":
             mime = "text/plain"
             body = getattr(self.server, "stage", "ready").encode()
+        elif self.path == "/host-sensors" and getattr(self.server, "relay_token", None):
+            # The per-boot capability goes only to Linux, never to the viewer page.
+            token = self.headers.get("X-AIOS-Relay", "")
+            if (
+                "Origin" in self.headers
+                or self.headers.get_all("X-AIOS-Relay") != [token]
+                or not token.isascii()
+                or not secrets.compare_digest(token, self.server.relay_token)
+            ):
+                return self.send_error(403)
+            mime = "application/json"
+            try:
+                sample = self.server.host_sample()
+                body = json.dumps({k: sample[k] for k in SENSOR_FIELDS}, allow_nan=False).encode()
+            except (KeyError, OSError, TypeError, ValueError):
+                return self.send_error(503)
         elif self.path in FILES:
             path, mime = FILES[self.path]
             body = path.read_bytes()

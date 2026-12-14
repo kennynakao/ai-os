@@ -2,10 +2,27 @@
 Version=1.0
 Type=Application
 Name=AI OS Chat
-Comment=Open your AI workspace and inspect local activity
+Comment=Ask a question or continue a conversation
 Icon=/usr/share/ai-os/icons/chat.svg
 Exec=/usr/local/bin/aios-open chat
 Terminal=false
 StartupNotify=false
 Categories=Utility;
-Keywords=AI;Models;Chat;Assistant;
+Keywords=AI;Chat;Assistant;Conversation;
+Actions=Models;Activity;Data;Settings;
+
+[Desktop Action Models]
+Name=Models
+Exec=/usr/local/bin/aios-open library
+
+[Desktop Action Activity]
+Name=Activity
+Exec=/usr/local/bin/aios-open activity
+
+[Desktop Action Data]
+Name=Data map
+Exec=/usr/local/bin/aios-open data
+
+[Desktop Action Settings]
+Name=AI OS Settings
+Exec=/usr/local/bin/aios-open settings

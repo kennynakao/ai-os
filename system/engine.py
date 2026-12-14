@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-from . import harnesses, providers
+from . import compute, harnesses, providers
 from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
 from .store import Store, uid
 
@@ -18,11 +18,20 @@ def checked(value):
     return value
 
 
+def harness_modes(events):
+    return {
+        event["job"]: harnesses.BY_NAME.get(event["label"], "direct")
+        for event in events
+        if event["action"] == "harness"
+    }
+
+
 class Engine:
     def __init__(self, home):
         self.store = Store(home)
         self.lock = threading.RLock()
         self.active = {}
+        self.governor = compute.Governor()
         self.catalog = None
         self.last_check = 0
 
@@ -36,11 +45,7 @@ class Engine:
         inventory = self.inventory()
         with self.lock:
             state = self.store.state()
-            modes = {
-                event["job"]: harnesses.BY_NAME.get(event["label"], "direct")
-                for event in state["events"]
-                if event["action"] == "harness"
-            }
+            modes = harness_modes(state["events"])
             for item in state["jobs"]:
                 if item["kind"] == "chat":
                     item["harness"] = modes.get(item["id"], "direct")
@@ -49,7 +54,9 @@ class Engine:
                     item["progress"] = worker["progress"]
                     if item["status"] == "approval":
                         item["review"] = worker["payload"]
+            plan = self.governor.snapshot(inventory, state["prefs"].get("compute", "auto"))
             state.update(
+                compute=plan,
                 inventory=inventory,
                 harnesses=harnesses.HARNESSES,
                 cloud_models={k: providers.cloud_model(k) for k in CLOUD},
@@ -68,6 +75,7 @@ class Engine:
         with self.lock:
             rows = self.store.messages(checked(chat))
             for row in rows:
+                row["harness"] = harness_modes(row["events"]).get(row["id"], "direct")
                 if row["id"] in self.active:
                     row["answer"] = self.active[row["id"]]["partial"]
             return rows
@@ -93,6 +101,17 @@ class Engine:
             files = [self.store.file(fid) for fid in ids]
             size = len(prompt) + sum(len(f["content"]) for f in files)
             route = decide(body.get("model", "auto"), inventory, prefs, size, bool(files))
+            plan = None
+            if route.model not in (*CLOUD, "offline", "search"):
+                if any(task.get("plan") for task in self.active.values()):
+                    raise ValueError("A local model is running. Let it finish or stop it in Activity.")
+                choice = body.get("model", "auto")
+                plan = self.governor.snapshot(inventory, prefs.get("compute", "auto"), choice)
+                route.model = self.governor.admit(plan, choice, route.model)
+                if choice == "auto":
+                    fit = plan["fits"][route.model]
+                    kind = "native MoE" if fit["moe"] else "local model"
+                    route.reason = f"Auto selected {route.model} ({kind}) within the memory estimate."
             prepared = None
             skills = []
             if key != "direct":
@@ -101,12 +120,14 @@ class Engine:
                         "This harness needs a chat model. Choose Direct to use File search."
                     )
                 prepared, skills = harnesses.prepare(
-                    key, prompt, files, remote=route.model in CLOUD
+                    key, prompt, files, remote=route.model in CLOUD,
+                    limit=compute.input_limit(plan) if plan else LOCAL_LIMIT,
                 )
             job = self.store.new_job(chat, prompt, route.model)
             work = dict(
                 chat=chat,
                 prepared=prepared,
+                plan=plan,
                 prompt=prompt,
                 files=files,
                 partial="",
@@ -117,6 +138,8 @@ class Engine:
             )
             self.active[job] = work
             self.store.event(job, "route", route.reason)
+            if plan:
+                self.store.event(job, "compute", compute.summary(plan))
             for f in files:
                 self.store.event(job, "read", "Read " + f["name"] + " locally", f["id"])
             if route.model not in ("search", "offline"):
@@ -138,7 +161,8 @@ class Engine:
         prompt, files = work["prompt"], work["files"]
         if not files:
             return prompt
-        budget = (LOCAL_LIMIT - len(prompt)) // len(files)
+        limit = compute.input_limit(work["plan"]) if work.get("plan") else LOCAL_LIMIT
+        budget = max(500, (limit - len(prompt)) // len(files))
         data = []
         for f in files:
             text = f["content"]
@@ -181,7 +205,18 @@ class Engine:
         def log(action, text, asset=None):
             return self.store.event(job, action, text, asset)
 
+        next_check = time.monotonic() + 3
+
         def emit(delta):
+            nonlocal next_check
+            if work.get("plan") and time.monotonic() >= next_check:
+                next_check = time.monotonic() + 3
+                if compute.hardware()["thermal"] == "critical":
+                    with self.lock:
+                        self.governor.hold_until = time.monotonic() + 20
+                    raise providers.ProviderError(
+                        "Stopped at critical thermal pressure. Allow the device to cool before retrying."
+                    )
             if stop.is_set():
                 raise InterruptedError()
             if isinstance(delta, dict):
@@ -223,15 +258,17 @@ class Engine:
                 answer = providers.chat(model, messages, work["stream"], emit, stop)
                 log("received", "Received reply from " + model + ".")
             else:
+                plan = work["plan"]
+                limit = compute.input_limit(plan)
                 payload = self._payload(work)
                 if work["prepared"] is None and (
                     len(work["prompt"]) + sum(len(f["content"]) for f in work["files"])
-                    > LOCAL_LIMIT
+                    > limit
                 ):
                     log("tool", "Selected matching passages for the local context budget.")
                 history = self.store.history(work["chat"]) if work["prepared"] is None else []
                 while (
-                    history and sum(len(m["content"]) for m in history) + len(payload) > LOCAL_LIMIT
+                    history and sum(len(m["content"]) for m in history) + len(payload) > limit
                 ):
                     history = history[2:]
                 messages = history + [{"role": "user", "content": payload}]
@@ -239,7 +276,9 @@ class Engine:
                     "model",
                     "Ollama  /  " + model + "  /  " + str(len(history)) + " earlier messages",
                 )
-                answer = providers.chat(model, messages, work["stream"], emit, stop)
+                answer = providers.chat(model, messages, work["stream"], emit, stop,
+                                        plan=plan, report=log)
+                self.last_check = 0
             with self.lock:
                 if stop.is_set():
                     raise InterruptedError()
@@ -300,13 +339,17 @@ class Engine:
             return self.inventory(True)
         with self.lock:
             if action == "settings":
-                self.store.set_prefs(body.get("stream"), body.get("cloud"))
+                self.store.set_prefs(body.get("stream"), body.get("cloud"), body.get("compute"))
                 if body["cloud"] == "off":
                     for job, work in list(self.active.items()):
                         if work["model"] in CLOUD:
                             self.control(job, "stop")
             elif action == "upload":
                 return {"id": self.store.upload(body.get("name"), body.get("content"))}
+            elif action == "chat":
+                self.store.edit_chat(
+                    checked(body.get("id")), {k: v for k, v in body.items() if k != "id"}
+                )
             elif action == "delete":
                 key = checked(body.get("id"))
                 if any(

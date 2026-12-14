@@ -16,6 +16,9 @@ STATIC = {
     "/": "index.html",
     "/app.js": "app.js",
     "/style.css": "style.css",
+    "/workspace.js": "workspace.js",
+    "/inspector.js": "inspector.js",
+    "/inspector.css": "inspector.css",
     "/icon.svg": "icon.svg",
 }
 

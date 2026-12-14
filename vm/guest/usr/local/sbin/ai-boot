@@ -45,7 +45,7 @@ uid=$(id -u ai)
 mkdir -p /run/user/"$uid"
 chown ai:ai /run/user/"$uid"
 chmod 700 /run/user/"$uid"
-su - ai -c '/usr/local/bin/aios-desktop-init'
+su - ai -c '/usr/local/bin/aios-desktop-init && /usr/local/bin/ai-shortcuts'
 if [ ! -x /opt/ai-os/.venv/bin/python ]; then
     python3 -m venv --without-pip /opt/ai-os/.venv
 fi

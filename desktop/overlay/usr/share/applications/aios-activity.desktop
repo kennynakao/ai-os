@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AI OS Activity
+Comment=See running tasks, approvals and recent actions
+Icon=/usr/share/ai-os/icons/activity.svg
+Exec=/usr/local/bin/aios-open activity
+Terminal=false
+Categories=Utility;
+Keywords=AI;Activity;Tasks;Approvals;History;Runs;

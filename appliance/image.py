@@ -100,6 +100,12 @@ def stage(folder, *, image=False, cache=None):
     for required in (
         "system/__main__.py",
         "web/index.html",
+        "system/compute.py",
+        "system/relay.py",
+        "system/sensors.py",
+        "web/workspace.js",
+        "web/inspector.js",
+        "web/inspector.css",
         "web/app.js",
         "web/style.css",
         "web/icon.svg",

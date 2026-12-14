@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -B
+"""Add AI OS shortcuts to a managed Xfce profile before xfconfd starts."""
+
+import hashlib
+from pathlib import Path
+import shutil
+from xml.etree import ElementTree as ET
+
+
+# Only refresh pinned shortcuts that still match the original AI OS launchers.
+ORIGINAL = {
+    20: "ca56cae8aa70656225528be70de081aae3a2038d608264293c63f4eacbd0fc8f",
+    26: "28d3d864a26994a13043a359ca0e7cf9b00359de00719769d58f6053fae58337",
+}
+BINDINGS = {
+    "<Super>space": "xfce4-appfinder",
+    "<Super>Return": "/usr/local/bin/aios-open chat",
+    "<Super>b": "/usr/local/bin/aios-open browser",
+    "<Super>e": "thunar",
+    "<Primary><Alt>t": "xfce4-terminal",
+}
+
+
+def install(profile, system=Path("/")):
+    marker = profile / ".aios-launchers-v1"
+    if marker.exists() or not (profile / ".aios-installed").exists():
+        return
+    share = system / "usr/share"
+    for number, expected in ORIGINAL.items():
+        pinned = profile / f"panel/launcher-{number}/{number}.desktop"
+        if pinned.is_file() and not pinned.is_symlink():
+            if hashlib.sha256(pinned.read_bytes()).hexdigest() == expected:
+                launcher = (share / "applications/aios-chat.desktop" if number == 20
+                            else share / "ai-os/xfce/launchers/26.desktop")
+                shutil.copyfile(launcher, pinned)
+
+    relative = "xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
+    target = profile / relative
+    if target.is_symlink():
+        return
+    stock = ET.parse(system / "etc/xdg/xfce4" / relative).getroot()
+    channel = (ET.parse(target).getroot() if target.exists()
+               else ET.Element("channel", stock.attrib))
+    commands = channel.find("property[@name='commands']")
+    if commands is None:
+        commands = ET.SubElement(channel, "property", name="commands", type="empty")
+    custom = commands.find("property[@name='custom']")
+    if custom is None:
+        # Xfce switches from default to custom as a set, so retain the whole default list.
+        custom = ET.SubElement(commands, "property", name="custom", type="empty")
+        custom.extend(stock.find("property[@name='commands']/property[@name='default']"))
+        ET.SubElement(custom, "property", name="override", type="bool", value="true")
+
+    wm = channel.find("property[@name='xfwm4']/property[@name='custom']")
+    if wm is None:
+        wm = stock.find("property[@name='xfwm4']/property[@name='default']")
+    reserved = {entry.get("name") for entry in wm} if wm is not None else set()
+    for key, command in BINDINGS.items():
+        if key in reserved:
+            continue
+        binding = custom.find(f"property[@name='{key}']")
+        if binding is None:
+            ET.SubElement(custom, "property", name=key, type="string", value=command)
+        elif (key == "<Primary><Alt>t" and binding.get("value") == "exo-open --launch TerminalEmulator"
+              and not (profile / "helpers.rc").exists()):
+            binding.set("value", command)
+
+    ET.indent(channel)
+    temp = target.with_suffix(".aios.tmp")
+    with temp.open("xb") as out:
+        ET.ElementTree(channel).write(out, encoding="utf-8", xml_declaration=True)
+    temp.replace(target)
+    marker.touch()
+
+
+if __name__ == "__main__":
+    install(Path.home() / ".config/xfce4")

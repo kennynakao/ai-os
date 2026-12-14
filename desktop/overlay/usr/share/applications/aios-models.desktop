@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AI OS Models
+Comment=Choose an installed model or download a new one
+Icon=/usr/share/ai-os/icons/models.svg
+Exec=/usr/local/bin/aios-open library
+Terminal=false
+Categories=Utility;
+Keywords=AI;Library;Models;Install;Download;Ollama;
