@@ -23,7 +23,11 @@ if [ "$ready" = 1 ]; then
     login=$!
     for n in $(seq 1 120); do
         if pidof xfce4-panel >/dev/null && pidof xfdesktop >/dev/null; then
-            sleep 2
+            # Probe the root window instead of imposing another two seconds.
+            if ! su - ai -c 'DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority" xset q' >/dev/null 2>&1; then
+                sleep .2
+                continue
+            fi
             echo '[AI OS] Shell ready'
             break
         fi

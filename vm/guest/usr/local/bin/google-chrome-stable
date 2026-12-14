@@ -1,0 +1,14 @@
+#!/bin/sh
+# Use only the mounted browser's private glibc distribution for this process.
+set -eu
+root=/opt/aios-chrome
+chrome="$root/opt/google/chrome"
+[ "$(id -u)" != 0 ] || { echo "Launch Chrome as the desktop user." >&2; exit 1; }
+[ -x "$chrome/chrome" ] || { echo "Google Chrome disk is unavailable." >&2; exit 1; }
+export LD_LIBRARY_PATH="$root/usr/lib/aarch64-linux-gnu:$chrome"
+export CHROME_VERSION_EXTRA=stable CHROME_WRAPPER=/usr/local/bin/google-chrome-stable
+export CHROME_DESKTOP=google-chrome.desktop
+export ALSA_CONFIG_PATH="$root/usr/share/alsa/alsa.conf"
+export XDG_DATA_DIRS="$root/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec "$chrome/chrome" --ozone-platform=x11 --gtk-version=3 --disable-gpu \
+    --no-default-browser-check --renderer-process-limit=3 --disable-smooth-scrolling "$@"

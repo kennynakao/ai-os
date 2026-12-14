@@ -1,0 +1,14 @@
+AI OS    /    Mac and Linux
+
+Start.command            Open the fastest local chat in Chrome using Python.
+Window.command           Run the Linux desktop in a Mac window.
+Desktop.command          Run Linux in the browser with a shortcut menu.
+Test Desktop.command     Run Linux without saving changes.
+Run Tests.command        Check the installation with the desktop stopped.
+Environment.command      Open a terminal in the Python environment.
+
+Run one desktop at a time. Stop it with Control+C in its launcher and wait
+for shutdown. Before ejecting the drive, close AI OS and stop its model
+service with ./scripts/local-ollama.sh stop from this folder.
+
+See docs/portable.md for the storage layout, Google Chrome and updates.

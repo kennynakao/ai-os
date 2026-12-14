@@ -1,0 +1,48 @@
+#!/bin/sh
+# Attach the optional read-only browser without replacing any Alpine libraries.
+set -eu
+export PATH=/usr/local/bin:/usr/local/sbin:/sbin:/usr/sbin:/bin:/usr/bin
+root=/opt/aios-chrome
+lib="$root/usr/lib/aarch64-linux-gnu"
+loader=/lib/ld-linux-aarch64.so.1
+ready=/run/aios-chrome-ready
+rm -f "$ready"
+disk=
+for device in /sys/block/vd*; do
+    [ -r "$device/serial" ] || continue
+    [ "$(cat "$device/serial")" = AIOS-chrome ] || continue
+    disk="/dev/${device##*/}"
+    break
+done
+[ -n "$disk" ] || exit 0
+mkdir -p "$root"
+mount -t ext4 -o ro,noload,nosuid,nodev "$disk" "$root"
+[ -x "$lib/ld-linux-aarch64.so.1" ] || exit 1
+if [ ! -e "$loader" ] && [ ! -L "$loader" ]; then
+    ln -s "$lib/ld-linux-aarch64.so.1" "$loader"
+fi
+[ "$(readlink "$loader")" = "$lib/ld-linux-aarch64.so.1" ] || exit 1
+# Exercise the dynamic linker and Google binary as the desktop user only.
+if su - ai -c '/usr/local/bin/google-chrome-stable --version' > /run/aios-chrome-version 2>&1 &&
+    grep -q '^Google Chrome [0-9]' /run/aios-chrome-version; then
+    mkdir -p /run/aios-apps/applications
+    cat >/run/aios-apps/applications/google-chrome.desktop <<'ENTRY'
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Google Chrome
+Comment=Browse the web
+Icon=/opt/aios-chrome/opt/google/chrome/product_logo_128.png
+Exec=/usr/local/bin/google-chrome-stable --no-first-run %U
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+Terminal=false
+StartupNotify=false
+ENTRY
+    touch "$ready"
+    echo "[AI OS] $(head -n 1 /run/aios-chrome-version)"
+else
+    echo "[AI OS] Chrome unavailable. Using Chromium."
+    head -n 3 /run/aios-chrome-version >&2
+    exit 1
+fi

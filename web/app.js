@@ -128,130 +128,50 @@ const section = (title) => `<div class="section"><h2>${title}</h2></div>`;
 const empty = (i, title, sub, button = '') =>
   `<div class="empty">${icon(i)}<h3>${title}</h3><p>${sub}</p>${button}</div>`;
 
-// Roll a twisting elliptical tube through its own center. Draw only its
-// camera-facing facets, back to front, so no WebGL context is necessary.
+// One 8×8 atlas stores the rendered mesh. Only the tiny button repaints.
 const still = matchMedia('(prefers-reduced-motion: reduce)');
-let frame,
-  phase = 0;
-function drawRing(ctx, t) {
-  const { sin, cos, PI, hypot, max, min } = Math,
-    n = state?.compute?.economy ? 54 : 92,
-    m = state?.compute?.economy ? 16 : 28,
-    tau = PI * 2;
-  const points = [],
-    facets = [];
-  const tilt = 0.56 + 0.18 * sin(0.63 * t),
-    ct = cos(tilt),
-    st = sin(tilt);
-  const roll = -0.48 + 0.32 * cos(0.52 * t),
-    cr = cos(roll),
-    sr = sin(roll);
-  for (let i = 0; i < n; i++) {
-    const u = (i * tau) / n;
-    const twist = 1.5 * u - 0.55 * t,
-      wobble = 0.135 * sin(2 * u + 0.84 * t);
-    for (let j = 0; j < m; j++) {
-      const v = (j * tau) / m,
-        p = v + t + 0.35 * sin(2 * u);
-      const a = 0.505 * cos(p),
-        b = 0.34 * sin(p);
-      const r = 1 + a * cos(twist) - b * sin(twist);
-      const z = wobble + a * sin(twist) + b * cos(twist);
-      const theta = u + 0.14 * sin(p + twist);
-      const x = r * cos(theta),
-        y = r * sin(theta);
-      const yy = y * ct - z * st,
-        depth = y * st + z * ct,
-        scale = 114 / (1 - depth * 0.095);
-      points.push([200 + scale * (cr * x - sr * yy), 184 + scale * (sr * x + cr * yy), depth * 114]);
-    }
-  }
-  for (let i = 0; i < n; i++) {
-    const next = (i + 1) % n;
-    for (let j = 0; j < m; j++) {
-      // Half a turn in the cross section joins the ends of the twist.
-      const k = next ? j : (j + m / 2) % m;
-      const a = points[i * m + j],
-        b = points[next * m + k],
-        c = points[next * m + ((k + 1) % m)],
-        d = points[i * m + ((j + 1) % m)];
-      const dx = c[0] - a[0],
-        dy = c[1] - a[1],
-        dz = c[2] - a[2],
-        ex = d[0] - b[0],
-        ey = d[1] - b[1],
-        ez = d[2] - b[2];
-      let x = dy * ez - dz * ey,
-        y = dz * ex - dx * ez,
-        z = dx * ey - dy * ex;
-      if (z <= 0) continue;
-      const length = hypot(x, y, z);
-      x /= length;
-      y /= length;
-      z /= length;
-      const key = max(0, -0.36 * x - 0.72 * y + 0.59 * z),
-        edge = (1 - z) ** 2;
-      const light = 0.46 + 0.47 * key + 0.33 * edge + 0.08 * sin(((j * tau) / m) * 4 + ((i * tau) / n) * 2);
-      const spec = 88 * max(0, -0.24 * x - 0.42 * y + 0.87 * z) ** 12 + 34 * edge;
-      const warm = 0.5 + 0.5 * cos((j * tau) / m + ((i * tau) / n) * 1.5 + 0.65 * sin(t));
-      const rgb = [112 + 154 * warm, 81 + 64 * warm, 245 - 133 * warm].map((v) =>
-        min(255, Math.round(v * light + spec)),
-      );
-      facets.push({ a, b, c, d, depth: a[2] + b[2] + c[2] + d[2], color: 'rgb(' + rgb.join(',') + ')' });
-    }
-  }
-  ctx.clearRect(0, 0, 400, 368);
-  ctx.lineJoin = 'round';
-  facets.sort((a, b) => a.depth - b.depth);
-  for (const { a, b, c, d, color } of facets) {
-    ctx.beginPath();
-    ctx.moveTo(a[0], a[1]);
-    ctx.lineTo(b[0], b[1]);
-    ctx.lineTo(c[0], c[1]);
-    ctx.lineTo(d[0], d[1]);
-    ctx.closePath();
-    ctx.fillStyle = ctx.strokeStyle = color;
-    ctx.lineWidth = 1.2;
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(a[0], a[1]);
-    ctx.lineTo(d[0], d[1]);
-    ctx.strokeStyle = 'rgba(36,13,63,.39)';
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
-  }
+const noRoom = matchMedia('(max-height: 420px)');
+const motionKey = 'aios-ring-motion';
+let ringTimer, ringFrame = 0, ringChoice;
+try { ringChoice = localStorage.getItem(motionKey); } catch {}
+function ringEnabled() {
+  if (ringChoice === 'play' || ringChoice === 'pause') return ringChoice === 'play';
+  // The managed Xfce guest disables GTK transitions globally for low redraw
+  // cost. Outside that environment, follow the user's OS motion preference.
+  return state?.host?.guest || !still.matches;
 }
 function animateRing() {
-  cancelAnimationFrame(frame);
-  const canvas = document.getElementById('torus');
-  if (!canvas || document.hidden) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    canvas.replaceWith(Object.assign(new Image(), { src: '/icon.svg', className: 'torus', alt: '' }));
-    return;
+  clearTimeout(ringTimer);
+  const ring = $('torus');
+  if (!ring) return;
+  const play = ringEnabled();
+  const label = play ? 'Pause ring animation' : 'Play ring animation';
+  ring.title = label;
+  ring.setAttribute('aria-label', label);
+  ring.onclick = () => {
+    ringChoice = ringEnabled() ? 'pause' : 'play';
+    try { localStorage.setItem(motionKey, ringChoice); } catch {}
+    animateRing();
+  };
+  function paint() {
+    ring.style.backgroundPosition =
+      (ringFrame % 8) * 100 / 7 + '% ' + Math.floor(ringFrame / 8) * 100 / 7 + '%';
+    if (!play || document.hidden || noRoom.matches || state?.compute?.paused ||
+        $('modal').open || !$('history').hidden) return;
+    const busy = state?.jobs.some(active) || state?.compute?.hardware?.thermal === 'fair' ||
+      $('prompt').value;
+    ringTimer = setTimeout(() => {
+      ringFrame = (ringFrame + 1) % 64;
+      paint();
+    }, busy ? 167 : 56);
   }
-  let last = performance.now();
-  drawRing(ctx, phase);
-  function loop(now) {
-    const busy = state?.jobs.some(active);
-    const constrained = state?.compute?.economy || state?.host.os === 'Linux';
-    const interval = constrained ? 100 : 50;
-    if (busy || state?.compute?.paused || state?.compute?.hardware.thermal === 'fair' ||
-        $('modal').open || !$('history').hidden) {
-      last = now;
-    } else if (now - last >= interval) {
-      phase += Math.min(100, now - last) * 0.00125;
-      last = now;
-      drawRing(ctx, phase);
-    }
-    frame = requestAnimationFrame(loop);
-  }
-  if (!still.matches) frame = requestAnimationFrame(loop);
+  paint();
 }
 document.addEventListener('visibilitychange', animateRing);
+$('modal').addEventListener('close', animateRing);
 still.addEventListener('change', animateRing);
-const art = '<canvas id="torus" class="torus" width="400" height="368" aria-hidden="true"></canvas>';
+noRoom.addEventListener('change', animateRing);
+const art = '<button type="button" id="torus" class="torus" aria-label="Ring animation"></button>';
 function startScreen() {
   return `<div class="hero">${art}<h1>How can I help?</h1>${!state.inventory.models.length && !(state.prefs.cloud === 'ask' && state.inventory.cloud.length) ? '<p>Add a local model or search a text file.</p>' : ''}</div>`;
 }
@@ -282,6 +202,7 @@ function toggleSize() {
 function toggleHistory(visible) {
   historyButton.setAttribute('aria-expanded', String(visible));
   $('history').hidden = $('scrim').hidden = !visible;
+  animateRing();
   if (visible) {
     $('history-search').value = '';
     drawHistory();
@@ -313,7 +234,7 @@ function sidebar() {
   const key = JSON.stringify([chat, view, state.chats]);
   if (historyKey !== key) {
     historyKey = key;
-    drawHistory();
+    if (!$('history').hidden) drawHistory();
   }
 }
 const defaultHarness = {
@@ -533,35 +454,73 @@ function render(force = false) {
           : transcript()
         : `<div class="page">${{ library, activity, data: mapView, settings, host: environment }[view]()}</div>`;
     if (openHelp && view === 'settings') document.querySelector('.resource-help').open = true;
-    animateRing();
     if (force) el.scrollTop = 0;
     if (view === 'chat' && !home && (bottom || force)) el.scrollTop = el.scrollHeight;
   }
+  animateRing();
   if (view === 'chat') compose();
-  if (state.jobs.some(active)) {
-    clearTimeout(timer);
-    timer = setTimeout(tick, 350);
-  }
   if (watch && $('modal').open) trace(watch);
 }
-let sequence = 0, importing = false;
-async function refresh(force = false) {
-  const seq = ++sequence,
-    c = chat;
-  const [s, t] = await Promise.all([api('state'), c ? api('messages/' + c) : Promise.resolve([])]);
-  if (seq !== sequence || c !== chat) return;
-  state = s;
-  turns = t;
-  $('network').hidden = true;
-  if (chat && s.chats && !s.chats.some((item) => item.id === chat) && !t.length) {
-    discardDraft(chat);
-    chat = '';
-    restoreDraft('');
-    writeLocation(true);
+let sequence = 0, importing = false, revision = '', lastSnapshot = 0;
+function liveChanges(updates, paint) {
+  for (const [id, update] of Object.entries(updates)) {
+    if ('progress' in update) {
+      const job = state.jobs.find((item) => item.id === id);
+      if (!job || JSON.stringify(job.progress) === JSON.stringify(update.progress)) continue;
+      job.progress = update.progress;
+      if (paint && (view === 'activity' || view === 'library')) render();
+      else if (paint && watch === id) trace(id);
+      continue;
+    }
+    const turn = turns.find((item) => item.id === id);
+    if (!turn || !update.answer || turn.answer === update.answer) continue;
+    turn.answer = update.answer;
+    if (!paint || view !== 'chat') continue;
+    const output = $('response-' + id);
+    if (!output) {
+      render();
+      continue;
+    }
+    const pane = $('pane');
+    const follow = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 65;
+    output.className = 'answer';
+    output.textContent = update.answer;
+    if (follow) pane.scrollTop = pane.scrollHeight;
   }
-  if (['openai', 'anthropic'].includes(model) &&
-      (state.prefs.cloud !== 'ask' || !state.inventory.cloud.includes(model))) model = 'auto';
-  render(force);
+}
+async function refresh(force = false, polling = false) {
+  clearTimeout(timer);
+  const seq = ++sequence, c = chat;
+  try {
+    // A full snapshot still checks thermal limits and installation changes every
+    // five seconds. Between those checks only streamed text and progress move.
+    const brief = polling && $('network').hidden && performance.now() - lastSnapshot < 5000;
+    const next = await api('sync', { chat: c, since: force ? '' : revision, brief });
+    if (seq !== sequence || c !== chat) return;
+    if (next.updates) liveChanges(next.updates, !next.state);
+    if (!next.state) return;
+    lastSnapshot = performance.now();
+    revision = next.revision;
+    state = next.state;
+    if (next.turns) turns = next.turns;
+    $('network').hidden = true;
+    if (chat && state.chats && !state.chats.some((item) => item.id === chat) && !turns.length) {
+      discardDraft(chat);
+      chat = '';
+      restoreDraft('');
+      writeLocation(true);
+    }
+    if (['openai', 'anthropic'].includes(model) &&
+        (state.prefs.cloud !== 'ask' || !state.inventory.cloud.includes(model))) model = 'auto';
+    render(force);
+  } catch (err) {
+    if (seq === sequence) throw err;
+  } finally {
+    if (seq === sequence && !document.hidden) {
+      const busy = state?.jobs.some((j) => active(j) && j.status !== 'approval');
+      timer = setTimeout(tick, busy ? 350 : 5000);
+    }
+  }
 }
 function review(id) {
   const j = state.jobs.find((t) => t.id === id) || turns.find((t) => t.id === id);
@@ -826,8 +785,9 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 async function tick() {
+  if (document.hidden) return;
   try {
-    await refresh();
+    await refresh(false, true);
   } catch (err) {
     if (!state) $('pane').textContent = 'Waiting for the local workspace…';
     $('network').hidden = false;
@@ -835,9 +795,14 @@ async function tick() {
     $('runtime').textContent = 'Reconnecting…';
     $('lamp').classList.add('muted');
   }
-  clearTimeout(timer);
-  timer = setTimeout(tick, state?.jobs.some(active) ? 350 : 5000);
 }
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(timer);
+  if (!document.hidden) {
+    lastSnapshot = -Infinity;
+    tick();
+  }
+});
 document.addEventListener('DOMContentLoaded', () => {
   initWorkspace();
   tick();

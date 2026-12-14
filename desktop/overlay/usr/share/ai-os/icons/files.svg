@@ -1,20 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <title>Files</title>
   <defs>
-    <linearGradient id="tile" x1=".32" y1="0" x2=".62" y2="1">
-      <stop offset="0" stop-color="#7ed2fe"/>
-      <stop offset=".53" stop-color="#308ef3"/>
-      <stop offset="1" stop-color="#2258c9"/>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#72e4ff"/>
+      <stop offset=".32" stop-color="#23b2ff"/>
+      <stop offset=".74" stop-color="#0673fa"/>
+      <stop offset="1" stop-color="#1554d2"/>
     </linearGradient>
-    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#daffff"/>
-      <stop offset="1" stop-color="#7fcaff"/>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".37" stop-color="#def6ff"/>
+      <stop offset="1" stop-color="#83ceff"/>
+    </linearGradient>
+    <linearGradient id="seam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0e4caa" stop-opacity=".48"/>
+      <stop offset=".55" stop-color="#2c6dc7" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#203ea3" stop-opacity=".52"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#061533"/>
+      <stop offset="1" stop-color="#082a57"/>
     </linearGradient>
   </defs>
-  <path d="M32 1C49 1 53 1 58 6S63 15 63 32 63 53 58 58 49 63 32 63 11 63 6 58 1 49 1 32 1 11 6 6 15 1 32 1Z" fill="url(#tile)" stroke="#fff" stroke-opacity=".32"/>
-  <path fill="#2063ba" d="M9 20Q9 15 14 15H24C30 15 29 20 34 20H49Q54 20 54 25V45Q54 50 49 50H14Q9 50 9 45Z"/>
-  <rect x="12" y="22" width="39" height="19" rx="3" fill="#fff"/>
-  <path fill="#1256ac" d="M10 47 13 30Q14 26 18 26H53Q58 26 57 31L54 47Q53 52 49 52H15Q10 52 10 47Z"/>
-  <path fill="url(#front)" d="M10 46 13 29Q14 25 18 25H53Q58 25 57 30L54 46Q53 50 49 50H15Q10 50 10 46Z"/>
-  <path stroke="#fff" stroke-width="1.5" d="M14 28Q15 25 18 25H53Q57 25 57 29" fill="none"/>
+  <path d="M64 2c31 0 41 0 51 10 11 11 11 21 11 52s0 41-11 52c-10 10-20 10-51 10s-41 0-51-10C2 105 2 95 2 64S2 23 13 12C23 2 33 2 64 2Z" fill="url(#left)"/>
+  <path fill="url(#seam)" d="M66 2Q42 29 43 66H64Q60 96 73 126H81Q63 91 69 63H48Q49 31 70 2Z"/>
+  <path fill="url(#right)" d="M70 2c25 0 35 0 45 10 11 11 11 21 11 52s0 41-11 52c-9 9-16 10-36 10Q66 99 70 62H47Q48 32 70 2Z"/>
+  <path fill="none" stroke="#fff" stroke-width="1.6" stroke-opacity=".65" d="M70 3Q49 32 48 61H71Q67 99 80 125"/>
+  <g stroke="url(#ink)" stroke-linecap="round" stroke-width="6.2" fill="none">
+    <path d="M29 34v14M92 34v14M22 79Q64 110 106 79"/>
+  </g>
+  <path d="M64 2c31 0 41 0 51 10 11 11 11 21 11 52s0 41-11 52c-10 10-20 10-51 10s-41 0-51-10C2 105 2 95 2 64S2 23 13 12C23 2 33 2 64 2Z" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="1.4"/>
 </svg>

@@ -18,3 +18,8 @@ node_modules/
 dist/
 build/
 __MACOSX/
+*.qcow2
+*.raw
+*.deb
+PORTABLE.json
+._*

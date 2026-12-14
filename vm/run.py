@@ -9,12 +9,17 @@ import secrets
 import signal
 import shutil
 import socket
-import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
+from pathlib import Path
+
+if __name__ == "__main__":
+    # Also support direct invocation on a read-only drive without python -B.
+    sys.dont_write_bytecode = True
 
 import kernel
 import machine
@@ -25,11 +30,19 @@ VM = kernel.VM
 QEMU = ROOT / ".runtime/qemu"
 EXE = QEMU / "bin/qemu-system-aarch64"
 URL = "http://127.0.0.1:8790/"
-LOG = VM / "console.log"
-READY = VM / "guest-ready"
+BOOT_FILES = ("vmlinuz-virt", "modloop-virt", "initramfs-virt")
 
 
-def command(host_model, relay_token=None, profile=None, display="compact", usb=False, ram=2048, window=False):
+def command(host_model, relay_token=None, profile=None, display="compact", usb=False, ram=2048,
+            window=False, *, disk=None, power="shutdown"):
+    disk = disk or kernel.workspace()
+    disk_format = disk.suffix[1:]
+    chrome = []
+    if (disk.parent / "chrome.raw").is_file():
+        chrome = [
+            "-drive", "if=none,id=chrome,format=raw,file=chrome.raw,readonly=on",
+            "-device", "virtio-blk-pci,drive=chrome,serial=AIOS-chrome",
+        ]
     profile = profile or machine.select(EXE, "tcg")
     width, height = machine.DISPLAYS[display]
     devices = ["qemu-xhci", "usb-kbd", "usb-tablet"] if usb else [
@@ -55,13 +68,14 @@ def command(host_model, relay_token=None, profile=None, display="compact", usb=F
         "-append",
         append,
         "-drive",
-        "if=none,id=root,format=raw,file=workspace.raw,discard=unmap",
+        f"if=none,id=root,format={disk_format},file={disk.name},discard=unmap",
         "-device",
         "virtio-blk-pci,drive=root,serial=AIOS-system",
         "-drive",
         "if=none,id=modules,format=raw,file=boot/modloop-virt,readonly=on",
         "-device",
         "virtio-blk-pci,drive=modules,serial=AIOS-modules",
+        *chrome,
         "-device",
         f"virtio-gpu-pci,xres={width},yres={height}",
         *(arg for device in devices for arg in ("-device", device)),
@@ -72,7 +86,7 @@ def command(host_model, relay_token=None, profile=None, display="compact", usb=F
         "-device",
         "virtio-net-pci,netdev=lan,romfile=",
         "-chardev",
-        "pipe,path=shutdown,id=power",
+        "pipe,path=" + str(power).replace(",", ",,") + ",id=power",
         "-device",
         "virtio-serial-pci",
         "-device",
@@ -91,7 +105,8 @@ def command(host_model, relay_token=None, profile=None, display="compact", usb=F
 
 
 def setup():
-    first = not READY.is_file() or not (VM / "workspace.raw").is_file()
+    disk = kernel.workspace()
+    first = not (VM / "guest-ready").is_file() or not disk.is_file()
     if first and shutil.disk_usage(VM).free < 3 * 1024**3:
         raise SystemExit("Leave at least 3 GiB free for the initial Linux installation.")
     for path, script in [
@@ -104,19 +119,56 @@ def setup():
     if first:
         args = [sys.executable, "-B", str(ROOT / "vm/packages.py")]
         subprocess.run(args, check=True)
-    if first or not all(
-        (kernel.BOOT / name).exists() for name in ["vmlinuz-virt", "modloop-virt", "initramfs-virt"]
-    ):
+    if first or not all((kernel.BOOT / name).is_file() for name in BOOT_FILES):
         kernel.fetch()
     kernel.disk()
     kernel.build(first)
+    return disk, EXE
 
 
-def shutdown(vm):
+def prepare_test(scratch):
+    """Use an installed base read-only. Only the private scratch tree is writable."""
+    base = kernel.workspace()
+    image_tool = EXE.with_name("qemu-img")
+    needed = [
+        base, VM / "guest-ready", EXE, image_tool, viewer.RUNTIME / "novnc.js",
+        *(kernel.BOOT / name for name in BOOT_FILES),
+    ]
+    for path in needed:
+        if not path.is_file():
+            raise SystemExit(f"Test mode needs an installed VM. Missing {path}")
+
+    # The HVF helper may sign a sibling executable. Keep that cache local even
+    # when the source drive is writable and has no existing signature cache.
+    binary = scratch / "qemu/bin" / EXE.name
+    binary.parent.mkdir(parents=True)
+    shutil.copyfile(EXE, binary)
+    binary.chmod(0o700)
+    for name in ("lib", "share"):
+        (scratch / "qemu" / name).symlink_to(QEMU / name, target_is_directory=True)
+
+    boot = scratch / "boot"
+    boot.mkdir()
+    for name in ("vmlinuz-virt", "modloop-virt"):
+        (boot / name).symlink_to(kernel.BOOT / name)
+    if (VM / "chrome.raw").is_file():
+        (scratch / "chrome.raw").symlink_to(VM / "chrome.raw")
+    kernel.build(False, output_dir=boot)
+    overlay = scratch / "workspace.qcow2"
+    subprocess.run(
+        [str(image_tool), "create", "-q", "-f", "qcow2", "-F", base.suffix[1:],
+         "-b", str(base), str(overlay)],
+        check=True, cwd=scratch,
+    )
+    print(f"Test session using {base}. Guest changes will be discarded on exit.")
+    return overlay, binary
+
+
+def shutdown(vm, power):
     print("Closing the virtual machine. Waiting for Linux to sync the disk…")
     try:
         try:
-            fd = os.open(VM / "shutdown.in", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            fd = os.open(power.with_suffix(".in"), os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
             with os.fdopen(fd, "wb") as channel:
                 channel.write(b"poweroff\n")
             vm.wait(timeout=20)
@@ -154,10 +206,13 @@ def stage_from_log(line):
     return None
 
 
-def launch(no_browser, host_model, accel, display, usb, roomy, window, lean):
-    profile = machine.select(EXE, accel, 3 if roomy else 2)
-    ram = 2560 if roomy or not READY.exists() else (1536 if lean or window else 2048)
-    width, height = machine.DISPLAYS[display]
+def launch(args, disk, exe, scratch):
+    host_model = not args.no_host_model and not args.test
+    log = disk.parent / "console.log"
+    ready = VM / "guest-ready"
+    profile = machine.select(exe, args.accel, 3 if args.roomy else 2)
+    ram = 2560 if args.roomy or not ready.exists() else (1536 if args.lean or args.window else 2048)
+    width, height = machine.DISPLAYS[args.display]
     backend = "Hardware acceleration" if profile.accel.startswith("hvf") else "Software emulation"
     print(f"Linux · {backend} · {profile.cores} vCPU · {ram} MiB · {width}×{height}")
     with socket.socket() as sock:
@@ -174,18 +229,17 @@ def launch(no_browser, host_model, accel, display, usb, roomy, window, lean):
 
             server.host_sample = sensors.sample
             server.relay_token = secrets.token_hex(16)
-        # Private named pipes never listen on a network port.
-        for side in ("shutdown.in", "shutdown.out"):
-            pipe = VM / side
-            if not pipe.exists():
-                os.mkfifo(pipe, 0o600)
-            if not stat.S_ISFIFO(pipe.lstat().st_mode):
-                raise SystemExit(f"Unexpected file at {pipe}")
-        LOG.write_text("")
+        # exFAT has no FIFOs. A new private directory holds them on the Mac.
+        power = scratch / "shutdown"
+        for suffix in (".in", ".out"):
+            os.mkfifo(power.with_suffix(suffix), 0o600)
+        print(f"Shutdown pipe: {power.with_suffix('.in')}")
+        log.write_text("")
         started = time.monotonic()
         with subprocess.Popen(
-            command(host_model, server.relay_token, profile, display, usb, ram, window),
-            cwd=VM,
+            command(host_model, server.relay_token, profile, args.display, args.usb, ram,
+                    args.window, disk=disk, power=power),
+            cwd=disk.parent,
             start_new_session=True,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
@@ -193,11 +247,11 @@ def launch(no_browser, host_model, accel, display, usb, roomy, window, lean):
             try:
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 print(f"Linux is booting. Desktop at {URL}   Press Ctrl+C here to stop.")
-                if window:
+                if args.window:
                     print("Direct Mac window. Press Ctrl+C in this terminal for a clean shutdown.")
-                elif not no_browser:
+                elif not args.no_browser:
                     webbrowser.open(URL)
-                with LOG.open(errors="replace") as stream:
+                with log.open(errors="replace") as stream:
                     fragment = ""
                     while vm.poll() is None:
                         # A host read can split a serial message mid-word.
@@ -209,20 +263,24 @@ def launch(no_browser, host_model, accel, display, usb, roomy, window, lean):
                                 server.stage = status
                             if "[AI OS]" in line:
                                 print(f"{time.monotonic() - started:6.1f}s  {line.strip()}")
-                            if "[AI OS] Xorg ready" in line:
-                                READY.touch()
+                            if "[AI OS] Xorg ready" in line and not args.test:
+                                ready.touch()
                         time.sleep(0.5)
-                if vm.returncode or not READY.exists():
-                    raise SystemExit(f"Linux stopped. Check {LOG}")
+                if vm.returncode or not ready.exists():
+                    if args.test:
+                        raise SystemExit("Test VM stopped unexpectedly. Check the launcher output.")
+                    raise SystemExit(f"Linux stopped. Check {log}")
             finally:
                 if vm.poll() is None:
-                    shutdown(vm)
+                    shutdown(vm, power)
                 server.shutdown()
 
 
 def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--test", action="store_true",
+                     help="Boot a disposable copy of the installed VM without starting host models")
     cli.add_argument("--window", action="store_true", help="Use a direct Mac display window")
     cli.add_argument("--no-browser", action="store_true", help="Print the display URL only")
     cli.add_argument(
@@ -239,20 +297,32 @@ def main():
     memory.add_argument("--roomy", action="store_true",
                      help="Give larger apps 2.5 GiB and three hardware vCPUs")
     args = cli.parse_args()
-    VM.mkdir(parents=True, exist_ok=True)
-    with (VM / "machine.lock").open("a+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f"AI OS is already running. Check its native window or {URL}")
-            if not args.no_browser and not args.prepare and not args.window:
-                webbrowser.open(URL)
-            return
-        setup()
-        if not args.prepare:
-            if not args.no_host_model and (ROOT / ".runtime/ollama/ollama").is_file():
+    kernel.workspace()  # Refuse an incomplete portable bundle before creating anything.
+    if not args.test:
+        VM.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ai-os-") as directory:
+        scratch = Path(directory)
+        lock_path = VM / "machine.lock"
+        # Respect an existing installation lock without touching its timestamps.
+        if args.test and not lock_path.exists():
+            lock_path = scratch / "machine.lock"
+        mode = "rb" if args.test and lock_path.parent == VM else "a+"
+        with lock_path.open(mode) as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if args.test:
+                    raise SystemExit("Stop the persistent VM before starting a test session.")
+                print(f"AI OS is already running. Check its native window or {URL}")
+                if not args.no_browser and not args.prepare and not args.window:
+                    webbrowser.open(URL)
+                return
+            disk, exe = prepare_test(scratch) if args.test else setup()
+            if args.prepare:
+                return
+            if not args.test and not args.no_host_model and (ROOT / ".runtime/ollama/ollama").is_file():
                 subprocess.run([str(ROOT / "scripts/local-ollama.sh"), "start"], cwd=ROOT)
-            launch(args.no_browser, not args.no_host_model, args.accel, args.display, args.usb, args.roomy, args.window, args.lean)
+            launch(args, disk, exe, scratch)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """The router owns the boundary between a proposed request and a real call."""
 
+import os
 import platform
 import re
 import shutil
@@ -41,8 +42,41 @@ class Engine:
             self.last_check = time.monotonic()
         return self.catalog
 
-    def state(self):
+    def sync(self, body):
+        """Read one workspace view or just the active changes since the previous poll."""
+        chat = body.get("chat", "")
+        if chat != "":
+            checked(chat)
+        since = body.get("since")
+
+        def updates():
+            # Never include file contents, pending cloud requests, or another
+            # conversation's text in a live progress update.
+            return {
+                job: ({"answer": work["partial"]} if chat and work["chat"] == chat
+                      else {"progress": work["progress"]})
+                for job, work in self.active.items()
+                if work.get("pull") or (chat and work["chat"] == chat)
+            }
+
+        with self.lock:
+            if body.get("brief") is True and since == self.store.revision + chat:
+                return {"updates": updates()}
+
+        # Any slow Ollama inventory check must happen outside the worker lock.
         inventory = self.inventory()
+        with self.lock:
+            revision = self.store.revision + chat
+            result = {"revision": revision, "state": self.state(inventory)}
+            if since != revision:
+                result["turns"] = self.messages(chat) if chat else []
+            else:
+                result["updates"] = updates()
+            return result
+
+    def state(self, inventory=None):
+        if inventory is None:
+            inventory = self.inventory()
         with self.lock:
             state = self.store.state()
             modes = harness_modes(state["events"])
@@ -62,6 +96,7 @@ class Engine:
                 cloud_models={k: providers.cloud_model(k) for k in CLOUD},
                 host={
                     "os": platform.system(),
+                    "guest": os.getenv("AIOS_GUEST") == "1",
                     "arch": platform.machine(),
                     "python": platform.python_version(),
                     "venv": sys.prefix,
@@ -329,6 +364,8 @@ class Engine:
         return {}
 
     def change(self, action, body):
+        if action == "sync":
+            return self.sync(body)
         if action == "submit":
             return self.submit(body)
         if action == "pull":

@@ -64,10 +64,39 @@ seed_dark_settings() {
     fi
 }
 
+refresh_launchers() {
+    # Only touch the stock AI OS icon. A user-selected replacement stays put.
+    panel="$channels/xfce4-panel.xml"
+    stamp="$dest/.aios-menu-v3"
+    if [ ! -e "$stamp" ] && [ ! -L "$stamp" ] && [ -f "$panel" ] && [ ! -L "$panel" ]; then
+        tmp=$(mktemp "$panel.XXXXXX")
+        sed '/name="plugin-1" type="string" value="applicationsmenu"/,/<\/property>/ {
+          /name="button-icon"/s|/usr/share/ai-os/icons/chat.svg|/usr/share/ai-os/icons/apple.svg|
+        }' "$panel" > "$tmp"
+        if cmp -s "$tmp" "$panel"; then rm "$tmp"; else mv "$tmp" "$panel"; fi
+        touch "$stamp"
+    fi
+
+    # Re-evaluate the installed browser on every login. A guest may also be
+    # started without its Chrome disk. Never replace custom launcher entries.
+    entry="$dest/panel/launcher-21/21.desktop"
+    stock="$source_dir/launchers/21.desktop"
+    chrome="$source_dir/launchers/chrome.desktop"
+    if [ -f "$entry" ] && [ ! -L "$entry" ] && [ ! -L "$dest/panel" ] &&
+        [ ! -L "$dest/panel/launcher-21" ] &&
+        { cmp -s "$entry" "$stock" || cmp -s "$entry" "$chrome"; }; then
+        if [ -e /run/aios-chrome-ready ]; then stock="$chrome"; fi
+        cmp -s "$stock" "$entry" || cp "$stock" "$entry"
+    fi
+}
+
 if [ -e "$dest/.aios-installed" ]; then
     if [ ! -e "$version" ] && [ ! -L "$dest" ] && [ ! -L "$dest/xfconf" ] && [ ! -L "$channels" ]; then
         refresh_appearance
         [ -L "$version" ] || touch "$version"
+    fi
+    if [ ! -L "$dest" ] && [ ! -L "$dest/xfconf" ] && [ ! -L "$channels" ]; then
+        refresh_launchers
     fi
     exit 0
 fi
@@ -95,4 +124,5 @@ for id in 20 21 22 23 24 25 26; do
         cp "$source_dir/launchers/$id.desktop" "$directory/$id.desktop"
     fi
 done
+refresh_launchers
 touch "$version" "$dest/.aios-installed"

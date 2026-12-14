@@ -2,7 +2,7 @@
 export DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)" XDG_SESSION_TYPE=x11
 export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=xfce
-export LANG=C.UTF-8 XDG_DATA_DIRS=/usr/local/share:/usr/share
+export LANG=C.UTF-8 XDG_DATA_DIRS=/run/aios-apps:/usr/local/share:/usr/share
 export AIOS_HOME="$HOME/.local/share/ai-os"
 export GDK_BACKEND=x11 GDK_GL=disable GALLIUM_DRIVER=softpipe
 export CHROMIUM_USER_FLAGS="--disable-gpu --disable-background-networking --disable-default-apps --renderer-process-limit=3 --disable-smooth-scrolling"
@@ -23,7 +23,7 @@ if grep -qw 'aios.hostmodel=1' /proc/cmdline; then
     relay=$!
 fi
 cd /opt/ai-os
-nice -n 5 .venv/bin/python -B -m system --port 8765 >"$HOME/ai-os.log" 2>&1 &
+AIOS_GUEST=1 nice -n 5 .venv/bin/python -B -m system --port 8765 >"$HOME/ai-os.log" 2>&1 &
 server=$!
 cd "$HOME"
 dbus-run-session -- xfce4-session

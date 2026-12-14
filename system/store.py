@@ -17,6 +17,8 @@ class Store:
         self.home = Path(home)
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = self.home / "workspace.sqlite3"
+        # Opaque per-process cursor. A new server invalidates all old views.
+        self.revision = uid()
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -34,6 +36,7 @@ class Store:
                   action TEXT, label TEXT, asset TEXT, created REAL);
                 CREATE INDEX IF NOT EXISTS event_job ON events(job);
                 CREATE INDEX IF NOT EXISTS event_file ON events(asset);
+                CREATE INDEX IF NOT EXISTS recent_jobs ON jobs(created);
                 CREATE INDEX IF NOT EXISTS by_chat ON jobs(chat,created);
                 CREATE INDEX IF NOT EXISTS chat_updates ON jobs(chat,updated) WHERE kind='chat';
                 UPDATE jobs SET status='interrupted' WHERE status IN ('running','approval','queued','stopping');
@@ -48,16 +51,23 @@ class Store:
         try:
             with con:
                 yield con
+            # Publish only after a successful commit, including worker events.
+            if con.total_changes:
+                self.revision = uid()
         finally:
             con.close()
 
+    @staticmethod
+    def _prefs(db):
+        return {
+            "stream": True,
+            "cloud": "off",
+            **{r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM prefs")},
+        }
+
     def prefs(self):
         with self.connect() as db:
-            return {
-                "stream": True,
-                "cloud": "off",
-                **{r["key"]: json.loads(r["value"]) for r in db.execute("SELECT * FROM prefs")},
-            }
+            return self._prefs(db)
 
     def set_prefs(self, stream, cloud, compute=None):
         if type(stream) is not bool or cloud not in ("off", "ask"):
@@ -165,6 +175,7 @@ class Store:
     def state(self):
         with self.connect() as db:
             db.execute("BEGIN")
+            prefs = self._prefs(db)
             # The activity feed is bounded. History includes every conversation,
             # even when later messages have pushed its first turn out of that feed.
             chats = [
@@ -204,7 +215,7 @@ class Store:
             files=files,
             jobs=jobs,
             events=events,
-            prefs=self.prefs(),
+            prefs=prefs,
             db_size=self.db.stat().st_size,
         )
 

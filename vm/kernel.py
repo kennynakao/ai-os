@@ -95,7 +95,7 @@ def entry(dest, name, mode, n, src=None):
     dest.write(b"\0" * (-dest.tell() % 4))
 
 
-def build(bootstrap):
+def build(bootstrap, output_dir=None):
     sections = {"aios-init": ROOT / "vm/init.sh"}
     sections.update(
         {
@@ -110,7 +110,7 @@ def build(bootstrap):
             sections["aios/" + str(src.relative_to(overlay))] = src
     for name in ["system", "web"]:
         for src in (ROOT / name).iterdir():
-            if src.suffix in (".py", ".js", ".html", ".css", ".svg"):
+            if src.suffix in (".py", ".js", ".html", ".css", ".svg", ".webp"):
                 sections["aios/opt/ai-os/" + name + "/" + src.name] = src
     if bootstrap:
         cache = VM / "pkgs"
@@ -119,7 +119,14 @@ def build(bootstrap):
         for src in cache.rglob("*"):
             if src.suffix in (".apk", ".pub") or src.name in ("APKINDEX.tar.gz", "packages.txt"):
                 sections["media/pkgs/" + str(src.relative_to(cache))] = src
-    dest = BOOT / "boot.tmp"
+    # Finder can create AppleDouble companions for every file on exFAT.
+    sections = {
+        name: src for name, src in sections.items()
+        if not any(part in (".DS_Store", "__pycache__") or part.startswith("._")
+                   for part in Path(name).parts)
+    }
+    output_dir = output_dir or BOOT
+    dest = output_dir / "boot.tmp"
     seen = set()
     with dest.open("wb") as out:
         with (BOOT / "initramfs-virt").open("rb") as base:
@@ -132,16 +139,34 @@ def build(bootstrap):
                     entry(out, str(parent), stat.S_IFDIR | 0o755, len(seen))
             assert not source.is_symlink()
             seen.add(name)
-            mode = 0o755 if source.stat().st_mode & 0o111 else 0o644
+            # exFAT can present every file as executable. Preserve Linux modes by
+            # destination, independent of the filesystem hosting this checkout.
+            executable = name == "aios-init" or name.startswith(
+                ("aios/usr/local/bin/", "aios/usr/local/sbin/")
+            )
+            mode = 0o755 if executable else 0o644
             entry(out, name, stat.S_IFREG | mode, len(seen), source)
         entry(out, "TRAILER!!!", 0, len(seen) + 1)
         out.write(b"\0" * (-out.tell() % 512))
-    dest.replace(BOOT / "ai-initramfs")
+    dest.replace(output_dir / "ai-initramfs")
     print("Boot image ready.", len(sections), "files")
 
 
+def workspace():
+    """Resolve the installed disk or a new local RAW path. Never guess between disks."""
+    raw = VM / "workspace.raw"
+    qcow = VM / "workspace.qcow2"
+    if os.path.lexists(VM.parent.parent / "PORTABLE.json") or os.path.lexists(qcow):
+        if not qcow.is_file() or not (VM / "guest-ready").is_file():
+            raise SystemExit("Incomplete portable VM. Restore workspace.qcow2 and guest-ready.")
+        if os.path.lexists(raw):
+            raise SystemExit("Both workspace.raw and workspace.qcow2 exist. No disk selected.")
+        return qcow
+    return raw
+
+
 def disk():
-    fn = VM / "workspace.raw"
+    fn = workspace()
     if fn.exists():
         return
     exe = VM / "mke2fs"

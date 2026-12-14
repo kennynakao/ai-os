@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Google Chrome
+Comment=Browse the web
+Icon=/opt/aios-chrome/opt/google/chrome/product_logo_128.png
+Exec=/usr/local/bin/aios-open browser
+Terminal=false
+StartupNotify=false

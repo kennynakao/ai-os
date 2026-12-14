@@ -55,6 +55,7 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(files[name][0], 0o100755)
         self.assertIn("aios/opt/ai-os/system/harnesses.py", files)
         self.assertIn("aios/opt/ai-os/web/app.js", files)
+        self.assertIn("aios/opt/ai-os/web/ring.webp", files)
         self.assertFalse(
             any(
                 ".runtime" in name or ".venv" in name or name.startswith("media/") for name in files

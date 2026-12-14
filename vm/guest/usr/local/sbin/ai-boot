@@ -67,6 +67,10 @@ if ip link show eth0 >/dev/null 2>&1; then
     ip link set eth0 up
     udhcpc -i eth0 -b -t 3 -T 2 >/var/log/network.log 2>&1 &
 fi
+# The optional browser disk contains an isolated GNU userspace.
+if [ -x /usr/local/sbin/ai-chrome ]; then
+    /usr/local/sbin/ai-chrome || echo '[AI OS] Chrome unavailable. Chromium remains available.'
+fi
 # Avoid starting Python and parsing XML on every login after migration.
 su - ai -c '
     /usr/local/bin/aios-desktop-init &&

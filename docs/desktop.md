@@ -28,7 +28,7 @@ The viewer releases its display stream after ten seconds in a hidden tab and rec
 
 ## Using the desktop
 
-- Use the dock to open Chat, Chromium, Files, Terminal, the text editor, Settings and the application finder. Open the small control handle on the right edge to search apps, launch Chat, Browser, Files or Terminal, switch windows, resize the display or reconnect. The Applications menu has shortcuts directly to Models, Activity, Data map and AI OS Settings.
+- Use the dock to open Chat, Google Chrome (or Chromium), Files, Terminal, the text editor, Settings and the application finder. Open the small control handle on the right edge to search apps, launch Chat, Browser, Files or Terminal, switch windows, resize the display or reconnect. The Applications menu has shortcuts directly to Models, Activity, Data map and AI OS Settings.
 - Inside Linux, open a terminal and run `cd /opt/ai-os && . .venv/bin/activate` to access the guest Python environment. The shipped service and interpreter are read-only to the desktop user. Put your own files under your Linux home directory.
 - The Mac and VM have separate conversations and files. A relay inside QEMU lets the guest use the Mac's local Ollama API. Model downloads from the guest consume space on the Mac. Run `./scripts/local-ollama.sh setup` on the Mac to install a small Qwen model, or run a local Ollama server of your own. Use `./Desktop.command --no-host-model` to omit the relay. The guest still has outbound network access.
 - Save your work before stopping. Keep the launching Terminal open while working. Press Control+C there to request shutdown. Closing a browser tab disconnects the display and leaves the VM running.
@@ -49,7 +49,7 @@ Use the viewer menu if macOS or a browser takes a shortcut first. Existing custo
 
 ## Boot details and diagnostics
 
-`./Desktop.command --prepare` stages the disk and boot files without starting Linux. Use `--no-browser` to start with a printed URL. The first installation uses a signed package cache. The kernel and module image come from the same hash-pinned Alpine ARM64 virtual release. The guest writes its root filesystem only to the virtual disk. At boot the project overlay refreshes the shipped service and desktop resources. Linux user data is stored in `.runtime/alpine/workspace.raw`. Back it up while stopped.
+`./Desktop.command --prepare` stages the disk and boot files without starting Linux. Use `--no-browser` to start with a printed URL. The first installation uses a signed package cache. The kernel and module image come from the same hash-pinned Alpine ARM64 virtual release. The guest writes its root filesystem to the virtual disk. [Portable builds](portable.md) use a QCOW2 disk. At boot the project overlay refreshes the shipped service and desktop resources. Linux user data is stored in `.runtime/alpine/workspace.raw` on an ordinary local installation or `.runtime/alpine/workspace.qcow2` on the portable build. Back it up while stopped.
 
 Inspect `.runtime/alpine/console.log` on the Mac for boot errors. If a download fails, retry the launcher. For stale Alpine package URLs refresh the indexes with `python3 vm/packages.py --refresh` before retrying. See [QEMU runtime](qemu.md) for details.
 

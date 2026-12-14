@@ -30,13 +30,14 @@ class DesktopAppearance(unittest.TestCase):
         self.settings = self.css.with_name("settings.ini")
         # This also works from the downloadable archive without git history.
         script = (USR / "local/bin/aios-desktop-init").read_text()
-        self.script = script.replace("/usr/share", str(USR / "share")).replace(
+        (self.home / "usr").symlink_to(USR, target_is_directory=True)
+        self.script = script.replace("/usr/share", "./usr/share").replace(
             OLD_HASH, hashlib.sha256(OLD_CSS).hexdigest()
         )
 
     def login(self):
         subprocess.run(
-            ["sh", "-c", self.script],
+            ["sh", "-c", self.script], cwd=self.home,
             env=dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.config)),
             check=True,
         )

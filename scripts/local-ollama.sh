@@ -11,7 +11,12 @@ version="0.40.22"
 sha="52d17a0e4611b998c30aab437361a93503e0a9d0c9dc89e8f7eec21794aaa042"
 host="127.0.0.1:11434"
 model="qwen2.5:0.5b"
-export HOME="$runtime/home" OLLAMA_HOST="$host" OLLAMA_MODELS="$runtime/models"
+# Keep the local signing identity off a removable volume.
+model_home="$runtime/home"
+if [ -f "$ROOT/PORTABLE.json" ]; then
+    model_home="$HOME/Library/Application Support/AI OS/Ollama"
+fi
+export HOME="$model_home" OLLAMA_HOST="$host" OLLAMA_MODELS="$runtime/models"
 export OLLAMA_NO_CLOUD=1 OLLAMA_CONTEXT_LENGTH=4096
 export OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=1
 unset OLLAMA_ORIGINS OLLAMA_REMOTES

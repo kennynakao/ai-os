@@ -12,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import sysconfig
 import time
 import venv
 import webbrowser
@@ -41,10 +42,29 @@ def destination(value):
 
 def environment():
     os.environ.setdefault("AIOS_HOME", str(ROOT / ".runtime" / "data"))
+    portable = (ROOT / "PORTABLE.json").is_file()
     directory = ROOT / ".venv"
+    # Xcode's python requires symlinks. A Homebrew interpreter can create
+    # a copied environment on exFAT, including for a launcher started by Finder.
+    if portable and not directory.exists() and sysconfig.get_config_var("TRAIN_STYLE") == "DT":
+        for candidate in (Path("/opt/homebrew/bin/python3"), Path("/opt/homebrew/bin/python3.14"),
+                          Path("/usr/local/bin/python3")):
+            if candidate.is_file() and not candidate.samefile(sys.executable):
+                subprocess.run(
+                    [str(candidate), "-B", "-m", "venv", "--copies", "--without-pip",
+                     "--prompt", "AI OS", str(directory)], check=True,
+                )
+                break
+        else:
+            # Keep only a machine-specific interpreter shim in the local cache.
+            directory = Path.home() / "Library/Caches/AI OS/portable-venv"
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            portable = False
     if not directory.exists():
         print("Preparing the project environment in .venv …", flush=True)
-        venv.EnvBuilder(with_pip=True, prompt="AI OS", symlinks=os.name != "nt").create(directory)
+        # exFAT does not support links. The workspace uses only the stdlib.
+        venv.EnvBuilder(with_pip=not portable, prompt="AI OS",
+                        symlinks=not portable and os.name != "nt").create(directory)
     scripts = directory / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
     if not python.is_file() or not (directory / "pyvenv.cfg").is_file():
@@ -87,6 +107,21 @@ def require_free(number):
 def open_workspace(number, browser):
     address = f"http://{LOOPBACK}:{number}/"
     print(f"AI OS  ·  {address}", flush=True)
+    if browser == "chrome" and sys.platform == "darwin":
+        # Send a single fixed loopback app URL to Chrome. Do not change the
+        # user's default browser, install extensions or turn off sandboxing.
+        binary = Path("Google Chrome.app/Contents/MacOS/Google Chrome")
+        for folder in (Path("/Applications"), Path.home() / "Applications"):
+            exe = folder / binary
+            if exe.is_file():
+                try:
+                    subprocess.Popen(
+                        [str(exe), "--app=" + address], cwd=ROOT, start_new_session=True,
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    return
+                except OSError:
+                    continue
     if browser:
         try:
             if webbrowser.open(address):
@@ -120,7 +155,7 @@ def supervise(command, number, browser, remote=False):
                     else "Check the server messages above."
                 )
                 raise RuntimeError(f"No response from AI OS. {hint}")
-            time.sleep(0.25)
+            time.sleep(0.08 if not remote else 0.25)
         raise RuntimeError(
             f"Startup stopped early (exit {child.returncode}). Check the messages above."
         )
@@ -152,7 +187,7 @@ def start(number, browser):
         except (subprocess.SubprocessError, OSError) as error:
             print(f"Could not start local Ollama ({error}). Continuing with AI OS.", flush=True)
     print("Starting AI OS on this computer …", flush=True)
-    return supervise([str(python), "-E", "-m", "system", "--port", str(number)], number, browser)
+    return supervise([str(python), "-E", "-B", "-m", "system", "--port", str(number)], number, browser)
 
 
 def ssh_command(host):
@@ -206,6 +241,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run AI OS here or connect to a Raspberry Pi.")
     sub = parser.add_subparsers(dest="action")
     local = sub.add_parser("start", help="Start the laptop workspace (default)")
+    local.add_argument("--chrome", action="store_true", help="Use a Mac Chrome app window when available")
     remote = sub.add_parser("connect", help="Open a Raspberry Pi workspace over SSH")
     remote.add_argument("host", type=destination, help="user@hostname or SSH alias")
     remote.add_argument("--remote-port", type=port, default=LOCAL_PORT, help="Pi service port")
@@ -225,7 +261,7 @@ def main(argv=None):
         return tunnel(args.host, args.port, args.remote_port, not args.no_browser)
     if args.action is None:
         return start(LOCAL_PORT, True)
-    return start(args.port, not args.no_browser)
+    return start(args.port, False if args.no_browser else ("chrome" if args.chrome else True))
 
 
 def interrupted(_signal, _frame):

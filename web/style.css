@@ -718,9 +718,15 @@ header .separator {
   flex: none;
   width: min(132px, 34vw);
   height: auto;
-  aspect-ratio: 400/368;
-  object-fit: contain;
-  filter: grayscale(1) brightness(1.2);
+  aspect-ratio: 1;
+  padding: 0;
+  min-height: 0;
+  border-radius: 50%;
+  contain: paint;
+}
+#torus {
+  background: transparent url('/ring.webp') left top / 800% 800% no-repeat;
+  transition: none;
 }
 .hero h1 {
   font-size: clamp(28px, 3vw, 34px);
@@ -1091,7 +1097,7 @@ pre {
     padding-bottom: 15px;
   }
   .torus {
-    max-height: 100px;
+    width: min(100px, 34vw);
   }
   .hero h1 {
     font-size: 28px;

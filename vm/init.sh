@@ -15,17 +15,23 @@ echo "[AI OS] Alpine Linux starting"
 for module in virtio_pci virtio_mmio virtio_blk ext4 squashfs; do
     modprobe "$module" 2>/dev/null || :
 done
+# Disk ordering is not stable when a browser disk is also attached.
+root=
+modules=
 for n in $(seq 1 16); do
-    [ -b /dev/vdb ] && break
+    for disk in /sys/block/vd*; do
+        [ -r "$disk/serial" ] || continue
+        device="/dev/${disk##*/}"
+        [ -b "$device" ] || continue
+        case "$(cat "$disk/serial")" in
+            AIOS-system) root="$device" ;;
+            AIOS-modules) modules="$device" ;;
+        esac
+    done
+    [ -n "$root" ] && [ -n "$modules" ] && break
     sleep 1
 done
-[ -b /dev/vdb ] || fail "Virtio disks were not detected"
-root=/dev/vda
-modules=/dev/vdb
-if [ "$(cat /sys/block/vdb/serial 2>/dev/null)" = AIOS-system ]; then
-    root=/dev/vdb
-    modules=/dev/vda
-fi
+[ -n "$root" ] && [ -n "$modules" ] || fail "Missing system or modules disk"
 mount -t ext4 -o rw,noatime "$root" /sysroot || fail "Cannot mount AI OS disk"
 mount -t squashfs -o ro "$modules" /modules || fail "Cannot mount kernel modules"
 mkdir -p /sysroot/proc /sysroot/sys /sysroot/dev /sysroot/run /sysroot/.modloop
