@@ -24,8 +24,8 @@
     <property name="panel-2" type="empty">
       <property name="position" type="string" value="p=10;x=0;y=0"/>
       <property name="position-locked" type="bool" value="true"/>
-      <property name="size" type="uint" value="62"/>
-      <property name="icon-size" type="uint" value="48"/>
+      <property name="size" type="uint" value="58"/>
+      <property name="icon-size" type="uint" value="44"/>
       <property name="length" type="uint" value="10"/>
       <property name="length-adjust" type="bool" value="true"/>
       <property name="autohide-behavior" type="uint" value="0"/>
@@ -64,7 +64,7 @@
     </property>
     <property name="plugin-6" type="string" value="clock">
       <property name="mode" type="uint" value="2"/>
-      <property name="digital-layout" type="uint" value="1"/>
+      <property name="digital-layout" type="uint" value="3"/>
       <property name="digital-time-format" type="string" value="%a   %b %d     %H:%M"/>
       <property name="digital-format" type="string" value="%a   %b %d     %H:%M"/>
     </property>

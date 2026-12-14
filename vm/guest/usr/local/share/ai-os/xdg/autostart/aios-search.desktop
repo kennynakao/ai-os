@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Keep app search ready
+Comment=Keep the application index available between searches
+OnlyShowIn=XFCE;
+TryExec=xfce4-appfinder
+Exec=xfce4-appfinder --daemon
+Terminal=false
+StartupNotify=false

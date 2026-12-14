@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Keep Files ready
+Comment=Retain the Thunar session so opening another folder costs less
+OnlyShowIn=XFCE;
+TryExec=thunar
+Exec=thunar --daemon
+Terminal=false
+StartupNotify=false

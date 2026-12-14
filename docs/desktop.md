@@ -6,9 +6,25 @@ Use **Desktop.command** to launch the ARM64 virtual machine on an Apple silicon 
 ./Desktop.command
 ```
 
-On first launch the installer downloads and verifies a QEMU runtime, the noVNC client, disk utilities, an Alpine Linux 3.23 kernel and signed packages. Allow several minutes on a fast connection and keep at least 4 GB free for setup. The guest uses 2.5 GiB of RAM. An 8 GiB virtual disk grows on demand in the project. The installer does not repartition the Mac. Later boots reuse the installed system.
+On first launch the installer downloads and verifies a QEMU runtime, the noVNC client, disk utilities, an Alpine Linux 3.23 kernel and signed packages. Allow several minutes on a fast connection and keep at least 4 GB free for setup. The first install uses 2.5 GiB of guest RAM. An 8 GiB virtual disk grows on demand in the project. The installer does not repartition the Mac. Later boots reuse the installed system.
 
 The launcher opens [the local Linux display](http://127.0.0.1:8790/). It connects the browser's canvas, keyboard and mouse to the VM. Linux runs Xorg, the Xfce desktop, the browser and the other applications. **Start.command** separately opens a faster Mac-only chat on [port 8765](http://127.0.0.1:8765/).
+
+## Performance and display
+
+Use **Window.command** for a direct QEMU window on macOS. This runs the same Linux installation without needing a browser to draw each frame. **Desktop.command** opens the browser viewer with its shortcut and scaling controls. Only one VM can use the disk at a time. To change modes, save your work and press Control+C in the launcher terminal, then wait for shutdown. On a host that cannot show a Cocoa window, use [the browser display](http://127.0.0.1:8790/).
+
+| Start from the project folder | What changes |
+| --- | --- |
+| `./Window.command` | Direct Mac window, 1.5 GiB after installation |
+| `./Desktop.command` | Browser, 2 GiB, 1024 × 768 |
+| `./Desktop.command --lean --display fast` | 1.5 GiB, 960 × 600 for a busy laptop |
+| `./Desktop.command --roomy --display wide` | 2.5 GiB, 1280 × 800, three hardware vCPUs for larger apps |
+| `./Desktop.command --usb` | Compatibility input and a software cursor |
+
+Both modes use two hardware vCPUs by default. More guest memory gives Chromium room for more tabs, but can increase pressure on a busy Mac. The RAM settings are guest limits. They do not cap a separate model process running on the host. The sidebar controls show whether hardware acceleration or software emulation is active. The launcher prints elapsed times from QEMU start. A first setup includes downloads and installation, which take longer.
+
+The viewer releases its display stream after ten seconds in a hidden tab and reconnects on return. Linux applications keep running. Close the tab to avoid encoding a second view when using the direct Mac window. The guest uses virtio pointer and keyboard input. After login the standard VM session keeps Files and app search ready. These two background processes trade a little memory for quicker repeat launches. Disable **Keep Files ready** or **Keep app search ready** in Xfce's **Session and Startup → Application Autostart** to reclaim that memory at the next login. The startup screen reports boot milestones and package counts.
 
 ## Using the desktop
 

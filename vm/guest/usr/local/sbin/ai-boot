@@ -9,11 +9,43 @@ mkdir -p /dev/pts /dev/shm /run/dbus /run/user
 mount -t devpts -o gid=5,mode=620 devpts /dev/pts
 mount -t tmpfs -o mode=1777 tmpfs /dev/shm
 ln -sf /proc/self/fd /dev/fd
-for mod in virtio_gpu virtio_net virtio_input virtio_rng xhci_pci usbhid hid_generic unix ipv6; do
+# This kernel has built-in IPv6, Unix sockets and the virtio console.
+for mod in virtio_gpu virtio_net virtio_input virtio_rng evdev; do
     modprobe "$mod" 2>/dev/null || :
 done
+# Only the USB fallback (and some native VMs) expose a PCI USB controller.
+if grep -qs '^0x0c03' /sys/bus/pci/devices/*/class; then
+    for mod in xhci_pci usbhid hid_generic; do
+        modprobe "$mod" 2>/dev/null || :
+    done
+fi
 udevd --daemon
-udevadm trigger --action=add
+# Coldplug the VM's device buses, skipping the many unrelated platform and
+# kernel events. Normal hotplug handling remains enabled on every bus.
+udevadm trigger --action=add --subsystem-match=virtio --subsystem-match=virtio-ports \
+    --subsystem-match=drm --subsystem-match=graphics --subsystem-match=input \
+    --subsystem-match=hid --subsystem-match=usb --subsystem-match=pci \
+    --subsystem-match=net --subsystem-match=block --subsystem-match=sound \
+    || udevadm trigger --action=add
+
+# Set up the session while the device events are in flight.
+dbus-uuidgen --ensure
+dbus-daemon --system --fork
+if ! id ai >/dev/null 2>&1; then
+    adduser -D -s /bin/bash ai
+    for group in video input audio netdev; do addgroup ai "$group" 2>/dev/null || :; done
+fi
+uid=$(id -u ai)
+mkdir -p /run/user/"$uid"
+chown ai:ai /run/user/"$uid"
+chmod 700 /run/user/"$uid"
+# The boot overlay restores the default each boot. Allow clients without
+# hardware cursor support to request software drawing for just this run.
+case " $(cat /proc/cmdline) " in
+    *" aios.swcursor=1 "*)
+        sed -i -e 's/"SWCursor" "false"/"SWCursor" "true"/' /etc/X11/xorg.conf.d/20-virtio.conf
+        ;;
+esac
 udevadm settle --timeout=10
 # A named virtio channel lets the Mac request a clean shutdown even while X11 owns the keyboard.
 for port in /sys/class/virtio-ports/*; do
@@ -30,22 +62,16 @@ for port in /sys/class/virtio-ports/*; do
         done
     ) &
 done
-dbus-uuidgen --ensure
-dbus-daemon --system --fork
 ip link set lo up
 if ip link show eth0 >/dev/null 2>&1; then
     ip link set eth0 up
     udhcpc -i eth0 -b -t 3 -T 2 >/var/log/network.log 2>&1 &
 fi
-if ! id ai >/dev/null 2>&1; then
-    adduser -D -s /bin/bash ai
-    for group in video input audio netdev; do addgroup ai "$group" 2>/dev/null || :; done
-fi
-uid=$(id -u ai)
-mkdir -p /run/user/"$uid"
-chown ai:ai /run/user/"$uid"
-chmod 700 /run/user/"$uid"
-su - ai -c '/usr/local/bin/aios-desktop-init && /usr/local/bin/ai-shortcuts'
+# Avoid starting Python and parsing XML on every login after migration.
+su - ai -c '
+    /usr/local/bin/aios-desktop-init &&
+        { [ -e "$HOME/.config/xfce4/.aios-launchers-v1" ] || /usr/local/bin/ai-shortcuts; }
+'
 if [ ! -x /opt/ai-os/.venv/bin/python ]; then
     python3 -m venv --without-pip /opt/ai-os/.venv
 fi

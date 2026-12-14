@@ -1,22 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>AI OS</title>
   <defs>
-    <linearGradient id="metal" x1="0" y1="0" x2=".74" y2="1">
-      <stop stop-color="#a087ff"/>
-      <stop offset=".24" stop-color="#7851e2"/>
-      <stop offset=".5" stop-color="#ed86cb"/>
-      <stop offset=".76" stop-color="#ff996e"/>
-      <stop offset="1" stop-color="#ffcb9f"/>
+    <linearGradient id="tile" x1=".32" y1="0" x2=".62" y2="1">
+      <stop offset="0" stop-color="#4d80e7"/>
+      <stop offset=".58" stop-color="#294daa"/>
+      <stop offset="1" stop-color="#122665"/>
     </linearGradient>
-    <linearGradient id="rim" x2=".3" y2="1">
-      <stop stop-color="#ffd5ad"/>
-      <stop offset=".4" stop-color="#f689af"/>
-      <stop offset=".8" stop-color="#9b6cf6"/>
-      <stop offset="1" stop-color="#6649b1"/>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2=".15">
+      <stop offset="0" stop-color="#cff7ff"/>
+      <stop offset=".31" stop-color="#809dcc"/>
+      <stop offset=".65" stop-color="#c6e5ff"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1=".05" y1=".1" x2=".9" y2=".9">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".44" stop-color="#d4e8ff"/>
+      <stop offset=".7" stop-color="#6a89be"/>
+      <stop offset=".92" stop-color="#b2daff"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2=".15">
+      <stop offset="0" stop-color="#88abe1"/>
+      <stop offset=".38" stop-color="#ffffff"/>
+      <stop offset=".60" stop-color="#edf9ff"/>
+      <stop offset="1" stop-color="#81a6db"/>
     </linearGradient>
   </defs>
-  <g transform="rotate(-32 24 24)">
-    <ellipse cx="24" cy="24" rx="16" ry="12" stroke="url(#metal)" stroke-width="11" fill="none"/>
-    <ellipse cx="24" cy="24" rx="11" ry="7" stroke="url(#rim)" stroke-width="3" fill="none"/>
-    <ellipse cx="24" cy="24" rx="19" ry="15" stroke="url(#rim)" stroke-width="2.5" fill="none"/>
+  <path d="M32 1C49 1 53 1 58 6S63 15 63 32 63 53 58 58 49 63 32 63 11 63 6 58 1 49 1 32 1 11 6 6 15 1 32 1Z" fill="url(#tile)" stroke="#fff" stroke-opacity=".32"/>
+  <g transform="rotate(-32 32 32)">
+    <ellipse cx="32" cy="34" rx="18.5" ry="12.8" fill="none" stroke="#102464" stroke-opacity=".65" stroke-width="12"/>
+    <ellipse cx="32" cy="32" rx="18.5" ry="12.8" fill="none" stroke="url(#rim)" stroke-width="12.5"/>
+    <path d="M8 31C9 21 21 14 34 14 47 14 56 20 56 31 54 23 44 23 33 24 19 25 16 32 18 36 19 40 29 50 46 46 29 57 6 47 8 31Z" fill="url(#ribbon)"/>
+    <path d="M12 40C21 46 45 43 46 32 46 24 34 18 20 19 33 13 56 16 56 32 56 47 29 56 12 40Z" fill="url(#sheen)"/>
   </g>
 </svg>

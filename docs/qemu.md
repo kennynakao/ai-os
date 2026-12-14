@@ -18,7 +18,9 @@ runtime="$PWD/.runtime/qemu"
 "$runtime/bin/qemu-system-aarch64" -accel help
 ```
 
-The direct kernel boot path uses QEMU's TCG software emulator. Guest CPU work can be slower than native execution. The Linux guest needs an ARM64 kernel and matching initramfs with the necessary virtio and USB drivers. The Pi disk image is a separate hardware target.
+On Apple silicon the desktop launcher verifies the project-local emulator and signs a private copy with only the `com.apple.security.hypervisor` entitlement. It checks both the source and signed copy against cached hashes, then tests the requested CPU count with a diskless, network-free machine. The guest boots with Apple's Hypervisor.framework (HVF), the host CPU and a userspace interrupt controller when this succeeds. No system applications are modified.
+
+`./Desktop.command --accel hvf` requires acceleration and reports a probe failure. The default `--accel auto` falls back to one software CPU using TCG. `--accel tcg` skips the signing and hardware test. Software emulation can be slow, especially with Chromium. The Linux guest needs an ARM64 kernel and matching initramfs with the necessary virtio and USB drivers. The Pi disk image is a separate hardware target.
 
 ## Test a display without booting Linux
 

@@ -11,18 +11,54 @@ const shortcuts = {
   switch: [altKey, [0xff09, 'Tab']],
 };
 
-let RFB, client, timer, scale = true, connected = false;
-const initialHint = 'Keep the launcher window open while you use the desktop.';
+let RFB, client, timer, pending, scale = true, connected = false;
+const stages = ['Connecting', 'Starting the Linux kernel', 'Starting Alpine Linux',
+  'Preparing first boot', 'Installing', 'Finishing installation', 'Starting desktop services',
+  'Starting graphics', 'Opening the Xfce desktop'];
+
+// Defer retries in the background. Allow brief tab switches, then stop the
+// display stream entirely. Disconnecting VNC leaves the Linux guest running.
+let suspendTimer;
+function suspendIfHidden() {
+  clearTimeout(suspendTimer);
+  if (!document.hidden || !connected || !get('waiting').hidden) return;
+  suspendTimer = setTimeout(() => {
+    if (!document.hidden || !connected) return;
+    reset();
+    schedule(() => connect(), 0);
+  }, 10000);
+}
+function resume() {
+  if (!pending || document.hidden) return;
+  const task = pending;
+  pending = null;
+  task();
+}
+function schedule(task, delay) {
+  pending = task;
+  if (!document.hidden) timer = setTimeout(resume, delay);
+}
+document.addEventListener('visibilitychange', () => {
+  suspendIfHidden();
+  if (!pending) return;
+  clearTimeout(timer);
+  resume();
+});
+
 function status(label, title, message, hint, paused = false) {
   get('connection').textContent = label;
   get('headline').textContent = title;
   if (get('status').textContent !== message) get('status').textContent = message;
   get('hint').textContent = hint;
-  get('waiting').classList.toggle('paused', paused);
   get('reveal').hidden = !connected;
   get('reconnect').hidden = !paused || connected || !RFB;
   const packages = message.match(/(\d+) of (\d+)/);
-  get('progress').hidden = !packages;
+  const stage = stages.findIndex(step => message.startsWith(step));
+  get('progress').hidden = stage < 0 || paused;
+  if (stage >= 0) {
+    get('progress').max = stages.length;
+    get('progress').value = stage + 1;
+  }
   if (packages) {
     get('progress').max = Number(packages[2]);
     get('progress').value = Number(packages[1]);
@@ -31,15 +67,23 @@ function status(label, title, message, hint, paused = false) {
 function reveal() {
   if (!connected) return;
   get('waiting').hidden = true;
+  suspendIfHidden();
   if (get('panel').hidden) client.focus();
 }
 get('reveal').onclick = reveal;
 
-async function bootStatus(rfb) {
+async function bootStatus(rfb, previous) {
   let stage;
   try {
     const response = await fetch('/boot', {cache: 'no-store', signal: AbortSignal.timeout(4000)});
-    if (response.ok) stage = (await response.text()).trim();
+    if (response.ok) {
+      stage = (await response.text()).trim();
+      const info = response.headers?.get('X-Desktop');
+      if (info && client === rfb) {
+        get('machine').textContent = info.replace(' | ', ' · ').replace(/(\d+)x(\d+)/, '$1 × $2');
+        get('machine').hidden = false;
+      }
+    }
   } catch {
     // The display may still work if the boot status request fails.
   }
@@ -54,23 +98,28 @@ async function bootStatus(rfb) {
     status('Stopped', 'Linux couldn’t start', stage, 'Restart Desktop.command after fixing the error.', true);
     return;
   }
-  const hint = /install|first boot/i.test(stage)
-    ? 'The first setup can take several minutes. Later starts reuse this installation.'
-    : initialHint;
-  status('Starting', 'Linux desktop', stage || 'Checking startup progress…', hint);
-  timer = setTimeout(() => bootStatus(rfb), 1200);
+  if (stage !== previous || !stage) {
+    const hint = /install|first boot/i.test(stage)
+      ? 'The first setup can take several minutes. Later starts reuse this installation.'
+      : '';
+    status('Starting', 'AI OS', stage || 'Checking startup progress…', hint);
+  }
+  schedule(() => bootStatus(rfb, stage), 650);
 }
 
 // Invalidate the old session before disconnecting it. A late event or boot
 // response must never hide the current display or start a second retry loop.
 function reset() {
   clearTimeout(timer);
+  clearTimeout(suspendTimer);
+  pending = null;
   const old = client;
   client = null;
   connected = false;
   if (old) old.disconnect();
   get('screen').replaceChildren();
   get('waiting').hidden = false;
+  get('machine').hidden = true;
   for (const id of Object.keys(shortcuts)) get(id).disabled = true;
 }
 function offline() {
@@ -82,11 +131,11 @@ function offline() {
     'This tab reconnects automatically while it’s open.',
     true,
   );
-  timer = setTimeout(() => connect(true), 5000);
+  schedule(() => connect(true), 5000);
 }
 function connect(retrying = false) {
   reset();
-  if (!retrying) status('Connecting', 'Linux desktop', 'Connecting to your Mac…', initialHint);
+  if (!retrying) status('Connecting', 'AI OS', 'Connecting…', '');
   const rfb = new RFB(get('screen'), 'ws://' + location.host + '/rfb', {
     shared: true,
     wsProtocols: ['binary'],
@@ -94,15 +143,18 @@ function connect(retrying = false) {
   client = rfb;
   rfb.scaleViewport = scale;
   rfb.resizeSession = false;
+  // noVNC negotiates a local cursor automatically. Show a fallback dot when
+  // QEMU has no cursor image. Prefer low CPU cost on the loopback connection.
+  rfb.showDotCursor = true;
   rfb.qualityLevel = 9;
-  rfb.compressionLevel = 1;
-  rfb.background = '#191919';
+  rfb.compressionLevel = 0;
+  rfb.background = '#0d1522';
   timer = setTimeout(offline, 12000);
   rfb.addEventListener('connect', () => {
     if (client !== rfb) return;
     clearTimeout(timer);
     connected = true;
-    status('Starting', 'Linux desktop', 'Checking startup progress…', initialHint);
+    status('Starting', 'AI OS', 'Checking startup progress…', '');
     bootStatus(rfb);
   });
   rfb.addEventListener('disconnect', () => {
@@ -169,7 +221,8 @@ Promise.resolve(window.RFBReady)
     if (typeof driver !== 'function') throw new Error('Missing desktop viewer');
     RFB = driver;
     get('retry').disabled = false;
-    connect();
+    if (document.hidden) schedule(() => connect(), 0);
+    else connect();
   })
   .catch(() => {
     RFB = null;

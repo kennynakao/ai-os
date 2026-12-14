@@ -1,0 +1,2 @@
+/* Alpine bundles the GTK3 dark variant as a resource without an Xfce style entry. */
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");

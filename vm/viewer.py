@@ -21,6 +21,9 @@ GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 FILES = {
     "/": (HERE / "viewer.html", "text/html"),
     "/icon.svg": (HERE.parent / "web/icon.svg", "image/svg+xml"),
+    "/wallpaper.jpg": (
+        HERE.parent / "desktop/overlay/usr/share/ai-os/backgrounds/sundown.jpg", "image/jpeg"
+    ),
     "/viewer.css": (HERE / "viewer.css", "text/css"),
     "/viewer.js": (HERE / "viewer.js", "text/javascript"),
     "/novnc.js": (RUNTIME / "novnc.js", "text/javascript"),
@@ -29,11 +32,13 @@ FILES = {
 }
 
 
-def frame(data, opcode=2):
-    size = len(data)
+def display_frame(buffer, size):
+    """Prefix a binary frame in the four bytes reserved before the received data."""
     if size < 126:
-        return bytes([0x80 | opcode, size]) + data
-    return struct.pack("!BBH", 0x80 | opcode, 126, size) + data
+        struct.pack_into("!BB", buffer, 2, 0x82, size)
+        return buffer[2 : 4 + size]
+    struct.pack_into("!BBH", buffer, 0, 0x82, 126, size)
+    return buffer[: 4 + size]
 
 
 def receive(source):
@@ -58,24 +63,32 @@ def receive(source):
     if size > 1024 * 1024:
         raise ValueError("Oversized input")
     mask = read(4)
-    return opcode, final, bytes(b ^ mask[i % 4] for i, b in enumerate(read(size)))
+    # Whole-buffer XOR avoids iterating in Python for every keystroke, mouse
+    # update and clipboard byte. Preserve the original length, including zeros.
+    data = int.from_bytes(read(size), "little")
+    key = int.from_bytes((mask * ((size + 3) // 4))[:size], "little")
+    return opcode, final, (data ^ key).to_bytes(size, "little")
 
 
 def bridge(source, client, backend):
     """Forward the RFB byte stream in order. A closed side always unblocks its peer."""
     writer = threading.Lock()
 
-    def send(data, opcode=2):
+    def send(packet):
         with writer:
-            client.sendall(frame(data, opcode))
+            client.sendall(packet)
 
     def output():
+        # Reuse one buffer for every display update. recv_into returns as soon
+        # as any bytes arrive, without waiting for a full frame.
+        buffer = memoryview(bytearray(4 + 65535))
+        payload = buffer[4:]
         try:
             while True:
-                chunk = backend.recv(32768)
-                if not chunk:
+                size = backend.recv_into(payload)
+                if not size:
                     break
-                send(chunk)
+                send(display_frame(buffer, size))
         except OSError:
             pass
         finally:
@@ -89,10 +102,10 @@ def bridge(source, client, backend):
         while True:
             opcode, final, data = receive(source)
             if opcode == 8:
-                send(b"", 8)
+                send(b"\x88\x00")
                 break
             if opcode == 9:
-                send(data, 10)
+                send(bytes((0x8A, len(data))) + data)
             elif opcode in (0, 2):
                 if continuation != (opcode == 0):
                     raise ValueError("Unexpected continuation")
@@ -149,7 +162,10 @@ class Viewer(BaseHTTPRequestHandler):
         else:
             return self.send_error(404)
         self.send_response(200)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        if self.path == "/boot" and hasattr(self.server, "display_info"):
+            self.send_header("X-Desktop", self.server.display_info)
+        charset = "" if mime.startswith("image/") else "; charset=utf-8"
+        self.send_header("Content-Type", mime + charset)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")

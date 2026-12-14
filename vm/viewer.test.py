@@ -3,9 +3,11 @@
 import base64
 from email.message import Message
 import http.client
+import io
 import json
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import unittest
@@ -13,6 +15,40 @@ from unittest.mock import Mock
 
 import run
 import viewer
+
+
+class FrameTest(unittest.TestCase):
+    def test_reused_output_buffer_handles_short_and_extended_lengths(self):
+        buffer = memoryview(bytearray(4 + 65535))
+        for size in [65535, 1, 125, 126, 1300, 3]:
+            with self.subTest(size=size):
+                data = b"W" * size
+                buffer[4 : 4 + size] = data
+                packet = viewer.display_frame(buffer, size)
+                header = bytes((0x82, size)) if size < 126 else b"\x82\x7e" + struct.pack("!H", size)
+                self.assertIs(packet.obj, buffer.obj)
+                self.assertEqual(packet, header + data)
+
+    def test_unmask_preserves_input_including_zero_bytes(self):
+        for size in [0, 1, 6, 8, 125, 126, 65535, 65536]:
+            with self.subTest(size=size):
+                data = (b"\x00\x01\xff\x00" * ((size + 3) // 4))[:size]
+                mask = b"abcd"
+                masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+                if size < 126:
+                    header = bytes((0x82, 0x80 | size))
+                elif size <= 65535:
+                    header = b"\x82\xfe" + struct.pack("!H", size)
+                else:
+                    header = b"\x82\xff" + struct.pack("!Q", size)
+                self.assertEqual(viewer.receive(io.BytesIO(header + mask + masked)), (2, True, data))
+
+    def test_reject_invalid_and_truncated_input(self):
+        for packet in [b"\x82\x01", b"\x09\x80", b"\x82\xff" + struct.pack("!Q", 1024**2 + 1)]:
+            with self.assertRaises(ValueError):
+                viewer.receive(io.BytesIO(packet))
+        with self.assertRaises(EOFError):
+            viewer.receive(io.BytesIO(b"\x82\x82abcdx"))
 
 
 class RelayTest(unittest.TestCase):
@@ -90,6 +126,7 @@ class ViewerTest(unittest.TestCase):
         for host, path, origin, status in [
             (self.host, "/", None, 200),
             (self.host, "/viewer.js", None, 200),
+            (self.host, "/wallpaper.jpg", None, 200),
             (self.host, "/viewer.css", None, 200),
             (self.host, "/boot", None, 200),
             (self.host, "/icon.svg", None, 200),
@@ -110,6 +147,7 @@ class ViewerTest(unittest.TestCase):
                 c.close()
 
     def test_boot_progress_is_never_cached(self):
+        self.server.display_info = "Hardware acceleration | 1024x768"
         for stage in ("Installing Linux packages · 8 of 50", "ready"):
             self.server.stage = stage
             with self.subTest(stage=stage):
@@ -117,6 +155,7 @@ class ViewerTest(unittest.TestCase):
                 c.request("GET", "/boot")
                 response = c.getresponse()
                 self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertEqual(response.getheader("X-Desktop"), self.server.display_info)
                 self.assertEqual(response.read().decode(), stage)
                 c.close()
 
@@ -148,15 +187,15 @@ class ViewerTest(unittest.TestCase):
                     pass
                 hello = b"RFB 003.008\n"
                 server.sendall(hello)
-                self.assertEqual(stream.read(14), viewer.frame(hello))
+                self.assertEqual(stream.read(14), b"\x82\x0c" + hello)
                 mask = b"abcd"
                 browser.sendall(
                     b"\x82\x8c" + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(hello))
                 )
                 with server.makefile("rb") as guest:
                     self.assertEqual(guest.read(12), hello)
-                browser.sendall(b"\x89\x80" + mask)
-                self.assertEqual(stream.read(2), b"\x8a\x00")
+                browser.sendall(b"\x89\x84" + mask + b"\x00" * 4)
+                self.assertEqual(stream.read(6), b"\x8a\x04abcd")
                 browser.sendall(b"\x88\x80" + mask)
                 self.assertEqual(stream.read(2), b"\x88\x00")
 
@@ -170,7 +209,15 @@ for (const [, id] of require('node:fs').readFileSync('viewer.html', 'utf8').matc
     classList: {toggle() {}}, focus() {}, replaceChildren() {},
   };
 }
-global.document = {getElementById: name => elements[name], addEventListener() {}};
+const listeners = {};
+global.document = {
+  hidden: false, getElementById: name => elements[name],
+  addEventListener(type, cb) { listeners[type] = cb; },
+};
+function background(hidden) {
+  document.hidden = hidden;
+  listeners.visibilitychange();
+}
 global.location = {host: '127.0.0.1:8790'};
 const timers = new Set();
 global.setTimeout = cb => (timers.add(cb), cb);
@@ -186,12 +233,16 @@ class RFB {
 global.window = {RFBReady: Promise.resolve(RFB)};
 const boot = [];
 global.fetch = () => new Promise(resolve =>
-  boot.push(stage => resolve({ok: true, text: async () => stage})));
+  boot.push(stage => resolve({ok: true, headers: {get: () => 'Hardware acceleration | 1024x768'},
+                              text: async () => stage})));
 const tick = () => new Promise(resolve => setImmediate(resolve));
 require('./viewer.js');
 (async () => {
   await tick();
   const first = clients[0];
+  assert.equal(first.showDotCursor, true);
+  assert.equal(first.qualityLevel, 9);
+  assert.equal(first.compressionLevel, 0);
   first.connectEvent();
   elements.actual.onclick();
   assert.equal(first.scaleViewport, false);
@@ -210,12 +261,21 @@ require('./viewer.js');
   assert.equal(elements.chat.disabled, true);
   boot.shift()('Installing Linux packages · 8 of 50');
   await tick();
+  assert.equal(elements.machine.textContent, "Hardware acceleration · 1024 × 768");
   assert.equal(elements.progress.value, 8);
   assert.equal(elements.progress.max, 50);
   assert.equal(timers.size, 1);
   const poll = [...timers][0];
   timers.delete(poll);
   poll();
+  boot.shift()('Installing Linux packages · 9 of 50');
+  await tick();
+  assert.equal(elements.progress.value, 9);
+  background(true);
+  assert.equal(timers.size, 0);
+  assert.equal(boot.length, 0);
+  background(false);
+  assert.equal(boot.length, 1);
   boot.shift()('ready');
   await tick();
   assert.equal(elements.waiting.hidden, true);
@@ -233,9 +293,23 @@ require('./viewer.js');
       assert.deepEqual(second.keys.splice(0), sent);
     }
   }
-  second.disconnectEvent();
+  background(true);
+  assert.equal(timers.size, 1);
+  background(false);
+  assert.equal(timers.size, 0);
+  assert.equal(clients.length, 2);
+  background(true);
+  const suspend = [...timers][0];
+  timers.delete(suspend);
+  suspend();
+  second.disconnectEvent(); // Stale disconnect mustn't schedule another retry.
   assert.equal(elements.chat.disabled, true);
   assert.equal(elements.waiting.hidden, false);
+  assert.equal(timers.size, 0);
+  assert.equal(clients.length, 2);
+  background(false);
+  assert.equal(clients.length, 3);
+  assert.equal(timers.size, 1);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
 

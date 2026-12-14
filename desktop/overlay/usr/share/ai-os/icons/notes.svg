@@ -1,18 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Text Editor</title>
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2=".3" y2="1">
-      <stop stop-color="#ffe178"/>
-      <stop offset="1" stop-color="#ef7b3e"/>
+    <linearGradient id="tile" x1=".32" y1="0" x2=".62" y2="1">
+      <stop offset="0" stop-color="#ffe59a"/>
+      <stop offset=".55" stop-color="#ffaf56"/>
+      <stop offset="1" stop-color="#ef7431"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#fff5d4"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#tile)" stroke="#e9e4ff" stroke-opacity=".26"/>
-  <rect x="11" y="13" width="40" height="42" rx="6" fill="#fef3ca"/>
-  <path stroke="#dc8e50" stroke-linecap="round" stroke-width="2.6" d="M18 24h24M18 32h19M18 40h13"/>
-  <g transform="rotate(38 42 37)">
-    <path fill="#42346a" d="M37 21h10v28l-5 8-5-8Z"/>
-    <rect x="37" y="16" width="10" height="11" rx="3" fill="#d44178"/>
-    <rect x="37" y="24" width="10" height="23" fill="#6250c1"/>
-    <rect x="37" y="24" width="3" height="23" fill="#9171ef"/>
-    <path d="M37 23h10" stroke="#e6dfff" stroke-width="2.5"/>
+  <path d="M32 1C49 1 53 1 58 6S63 15 63 32 63 53 58 58 49 63 32 63 11 63 6 58 1 49 1 32 1 11 6 6 15 1 32 1Z" fill="url(#tile)" stroke="#fff" stroke-opacity=".32"/>
+  <rect x="11" y="12" width="38" height="43" rx="5" fill="#c46528"/>
+  <rect x="11" y="10" width="38" height="43" rx="5" fill="url(#paper)"/>
+  <path stroke="#dec28c" stroke-linecap="round" stroke-width="3" d="M18 20H40M18 28H34M18 36H28"/>
+  <g transform="rotate(38 42 34)">
+    <path fill="#343860" d="M37 20H47V47L42 55 37 47Z"/>
+    <rect x="37" y="11" width="10" height="12" rx="3" fill="#f05451"/>
+    <rect x="37" y="19" width="10" height="27" fill="#394994"/>
+    <rect x="37" y="19" width="4" height="27" fill="#6e8cef"/>
+    <path stroke="#fff" stroke-width="3" d="M37 19H47"/>
   </g>
 </svg>

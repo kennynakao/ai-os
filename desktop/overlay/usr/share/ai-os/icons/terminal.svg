@@ -1,14 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Terminal</title>
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2=".3" y2="1">
-      <stop stop-color="#4a4965"/>
-      <stop offset="1" stop-color="#161625"/>
+    <linearGradient id="tile" x1=".32" y1="0" x2=".62" y2="1">
+      <stop offset="0" stop-color="#45576b"/>
+      <stop offset=".5" stop-color="#1b283e"/>
+      <stop offset="1" stop-color="#101521"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#tile)" stroke="#e9e4ff" stroke-opacity=".26"/>
-  <rect x="7" y="8" width="50" height="48" rx="10" fill="#161528" stroke="#6e6c88"/>
-  <circle cx="15" cy="15" r="2" fill="#ff8a85"/>
-  <circle cx="22" cy="15" r="2" fill="#ffd080"/>
-  <circle cx="29" cy="15" r="2" fill="#a893ff"/>
-  <path d="m17 27 10 9-10 9M33 45h13" stroke="#f4eaff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path d="M32 1C49 1 53 1 58 6S63 15 63 32 63 53 58 58 49 63 32 63 11 63 6 58 1 49 1 32 1 11 6 6 15 1 32 1Z" fill="url(#tile)" stroke="#fff" stroke-opacity=".32"/>
+  <path d="M16 20 29 32 16 44" stroke="#eef7ff" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  <path d="M34 44H49" stroke="#67e2e2" stroke-width="5" stroke-linecap="round"/>
 </svg>

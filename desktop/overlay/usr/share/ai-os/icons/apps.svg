@@ -1,15 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Search apps</title>
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2=".3" y2="1">
-      <stop stop-color="#544884"/>
-      <stop offset="1" stop-color="#252044"/>
+    <linearGradient id="tile" x1=".32" y1="0" x2=".62" y2="1">
+      <stop offset="0" stop-color="#bcacff"/>
+      <stop offset=".54" stop-color="#7867d7"/>
+      <stop offset="1" stop-color="#503899"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".32" y1="0" x2=".62" y2="1">
+      <stop offset="0" stop-color="#281f63"/>
+      <stop offset="1" stop-color="#524395"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#tile)" stroke="#e9e4ff" stroke-opacity=".26"/>
-  <circle cx="27.5" cy="27.5" r="17" stroke="#f5f0ff" stroke-width="4" fill="#242235"/>
-  <path d="M40 40L53 53" stroke="#f5f0ff" stroke-width="6" stroke-linecap="round"/>
-  <rect x="18" y="18" width="8" height="8" rx="2.5" fill="#ffb880"/>
-  <rect x="29" y="18" width="8" height="8" rx="2.5" fill="#b294ff"/>
-  <rect x="18" y="29" width="8" height="8" rx="2.5" fill="#87bbff"/>
-  <rect x="29" y="29" width="8" height="8" rx="2.5" fill="#ff86ad"/>
+  <path d="M32 1C49 1 53 1 58 6S63 15 63 32 63 53 58 58 49 63 32 63 11 63 6 58 1 49 1 32 1 11 6 6 15 1 32 1Z" fill="url(#tile)" stroke="#fff" stroke-opacity=".32"/>
+  <path d="M39 39 52 52" stroke="#392966" stroke-linecap="round" stroke-width="9"/>
+  <path d="M39 38 52 51" stroke="#f3efff" stroke-linecap="round" stroke-width="8"/>
+  <circle cx="28" cy="28" r="18" stroke="#fff" stroke-width="4" fill="url(#glass)"/>
+  <rect x="18.5" y="18.5" width="8" height="8" rx="2.3" fill="#ffce79"/>
+  <rect x="29.5" y="18.5" width="8" height="8" rx="2.3" fill="#bba9ff"/>
+  <rect x="18.5" y="29.5" width="8" height="8" rx="2.3" fill="#7fe1ff"/>
+  <rect x="29.5" y="29.5" width="8" height="8" rx="2.3" fill="#ff89ab"/>
 </svg>

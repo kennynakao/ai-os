@@ -2,11 +2,13 @@
 
 AI OS is a Linux desktop preview with local AI chat, an installed-model picker, four built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
 
-**[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.3.0)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
+**[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.4.0)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
 ## Run it on a Mac
 
 For the Linux desktop, double-click **Desktop.command** on an Apple silicon Mac with macOS 26, Python 3.9+ and the Apple command line tools. Allow time to download the runtime and install packages on first use. Open [the Linux display](http://127.0.0.1:8790/) to use desktop apps. The VM keeps its own files and chats across reboots.
+
+For a direct Mac window, double-click **Window.command**. It starts the same Linux disk using a 1.5 GiB guest profile after installation. The standard launcher uses 2 GiB and opens the browser viewer. Both try hardware acceleration before starting Linux. Close with Control+C in the launcher terminal before switching modes. [Display and memory options](docs/desktop.md#performance-and-display)
 
 For just the Mac chat, double-click **Start.command**. The first start creates the virtual environment. Keep the terminal open and visit [AI OS](http://127.0.0.1:8765/). Press Control+C in that terminal to stop the workspace.
 

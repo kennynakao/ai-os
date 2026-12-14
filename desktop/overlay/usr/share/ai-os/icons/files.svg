@@ -1,13 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Files</title>
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2=".3" y2="1">
-      <stop stop-color="#82acff"/>
-      <stop offset="1" stop-color="#4b51de"/>
+    <linearGradient id="tile" x1=".32" y1="0" x2=".62" y2="1">
+      <stop offset="0" stop-color="#7ed2fe"/>
+      <stop offset=".53" stop-color="#308ef3"/>
+      <stop offset="1" stop-color="#2258c9"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#daffff"/>
+      <stop offset="1" stop-color="#7fcaff"/>
     </linearGradient>
   </defs>
-  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#tile)" stroke="#e9e4ff" stroke-opacity=".26"/>
-  <path fill="#2636a5" d="M9 21a5 5 0 0 1 5-5h11l6 6h18a5 5 0 0 1 5 5v17c0 4-2 6-6 6H15c-3 0-6-2-6-5Z"/>
-  <rect x="13" y="24" width="37" height="15" rx="3" fill="#d5ebff"/>
-  <path fill="#9ac5ff" d="M19 26h34q4 0 3 4l-4 17q-1 4-5 4H14q-4 0-3-4l3-17q1-4 5-4Z"/>
-  <path d="M14 30q1-4 5-4h34q4 0 3 4" stroke="#deeafe" stroke-width="1.5" fill="none"/>
+  <path d="M32 1C49 1 53 1 58 6S63 15 63 32 63 53 58 58 49 63 32 63 11 63 6 58 1 49 1 32 1 11 6 6 15 1 32 1Z" fill="url(#tile)" stroke="#fff" stroke-opacity=".32"/>
+  <path fill="#2063ba" d="M9 20Q9 15 14 15H24C30 15 29 20 34 20H49Q54 20 54 25V45Q54 50 49 50H14Q9 50 9 45Z"/>
+  <rect x="12" y="22" width="39" height="19" rx="3" fill="#fff"/>
+  <path fill="#1256ac" d="M10 47 13 30Q14 26 18 26H53Q58 26 57 31L54 47Q53 52 49 52H15Q10 52 10 47Z"/>
+  <path fill="url(#front)" d="M10 46 13 29Q14 25 18 25H53Q58 25 57 30L54 46Q53 50 49 50H15Q10 50 10 46Z"/>
+  <path stroke="#fff" stroke-width="1.5" d="M14 28Q15 25 18 25H53Q57 25 57 29" fill="none"/>
 </svg>
