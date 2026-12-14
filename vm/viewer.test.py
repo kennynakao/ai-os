@@ -143,7 +143,12 @@ class ViewerTest(unittest.TestCase):
                 if origin:
                     headers["Origin"] = origin
                 c.request("GET", path, headers=headers)
-                self.assertEqual(c.getresponse().status, status)
+                with c.getresponse() as response:
+                    self.assertEqual(response.status, status)
+                    body = response.read()
+                    if path == "/wallpaper.jpg":
+                        self.assertEqual(response.getheader("Content-Type"), "image/jpeg")
+                        self.assertTrue(body.startswith(b"\xff\xd8"))
                 c.close()
 
     def test_boot_progress_is_never_cached(self):

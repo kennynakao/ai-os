@@ -56,7 +56,7 @@ function status(label, title, message, hint, paused = false) {
   const stage = stages.findIndex(step => message.startsWith(step));
   get('progress').hidden = stage < 0 || paused;
   if (stage >= 0) {
-    get('progress').max = stages.length;
+    get('progress').max = stages.length + 1;
     get('progress').value = stage + 1;
   }
   if (packages) {
