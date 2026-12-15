@@ -32,7 +32,8 @@ class DesktopLaunchers(unittest.TestCase):
                     capture_output=True, text=True,
                 )
 
-            routes = {"chat", "library", "activity", "data", "settings"}
+            routes = {route: "#" + route for route in ("chat", "library", "activity", "data", "settings")}
+            routes["monitor"] = "monitor"
             found = set()
             for menu in APPS.glob("aios-*.desktop"):
                 entry = configparser.ConfigParser(interpolation=None)
@@ -46,9 +47,9 @@ class DesktopLaunchers(unittest.TestCase):
                     self.assertIn(route, routes)
                     call = launch(route)
                     self.assertEqual(call.returncode, 0)
-                    self.assertIn("--app=http://127.0.0.1:8765/#" + route, call.stdout.splitlines())
+                    self.assertIn("--app=http://127.0.0.1:8765/" + routes[route], call.stdout.splitlines())
                     self.assertNotIn("--no-sandbox", call.stdout)
-            self.assertEqual(found, routes)
+            self.assertEqual(found, set(routes))
             self.assertIn("--new-window", launch("browser").stdout.splitlines())
             self.assertEqual(launch("https://example.com/").returncode, 2)
 

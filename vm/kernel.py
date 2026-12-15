@@ -154,12 +154,13 @@ def build(bootstrap, output_dir=None):
     print("Boot image ready.", len(sections), "files")
 
 
-def workspace():
+def workspace(directory=None):
     """Resolve the installed disk or a new local RAW path. Never guess between disks."""
-    raw = VM / "workspace.raw"
-    qcow = VM / "workspace.qcow2"
-    if os.path.lexists(VM.parent.parent / "PORTABLE.json") or os.path.lexists(qcow):
-        if not qcow.is_file() or not (VM / "guest-ready").is_file():
+    directory = directory or VM
+    raw = directory / "workspace.raw"
+    qcow = directory / "workspace.qcow2"
+    if os.path.lexists(directory.parent.parent / "PORTABLE.json") or os.path.lexists(qcow):
+        if not qcow.is_file() or not (directory / "guest-ready").is_file():
             raise SystemExit("Incomplete portable VM. Restore workspace.qcow2 and guest-ready.")
         if os.path.lexists(raw):
             raise SystemExit("Both workspace.raw and workspace.qcow2 exist. No disk selected.")

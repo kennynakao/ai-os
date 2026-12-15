@@ -24,6 +24,16 @@ class DirectTest(unittest.TestCase):
                 "--app=http://127.0.0.1:18765/",
             ])
 
+    def test_monitor_command_reuses_server_and_respects_no_browser(self):
+        with patch.object(aios, "health", return_value=True), \
+             patch.object(aios.webbrowser, "open", return_value=True) as show, \
+             redirect_stdout(io.StringIO()) as output:
+            aios.main(["start", "--monitor", "--port", "18685", "--no-browser"])
+            show.assert_not_called()
+            self.assertIn("http://127.0.0.1:18685/monitor", output.getvalue())
+            aios.main(["start", "--monitor"])
+            show.assert_called_once_with("http://127.0.0.1:8765/monitor")
+
     def test_external_venv_copies_python(self):
         with TemporaryDirectory() as root, patch.object(aios, "ROOT", Path(root)), \
              patch.dict(aios.os.environ), redirect_stdout(io.StringIO()):

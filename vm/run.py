@@ -34,7 +34,7 @@ BOOT_FILES = ("vmlinuz-virt", "modloop-virt", "initramfs-virt")
 
 
 def command(host_model, relay_token=None, profile=None, display="compact", usb=False, ram=2048,
-            window=False, *, disk=None, power="shutdown"):
+            window=False, *, disk=None, power="shutdown", rfb_port=5905):
     disk = disk or kernel.workspace()
     disk_format = disk.suffix[1:]
     chrome = []
@@ -96,7 +96,7 @@ def command(host_model, relay_token=None, profile=None, display="compact", usb=F
         "-display",
         "cocoa" if window else "none",
         "-vnc",
-        "127.0.0.1:5",
+        f"127.0.0.1:{rfb_port - 5900}",
         "-serial",
         "file:console.log",
         "-monitor",
@@ -126,12 +126,12 @@ def setup():
     return disk, EXE
 
 
-def prepare_test(scratch):
+def prepare_test(scratch, base=None):
     """Use an installed base read-only. Only the private scratch tree is writable."""
-    base = kernel.workspace()
+    base = base or kernel.workspace()
     image_tool = EXE.with_name("qemu-img")
     needed = [
-        base, VM / "guest-ready", EXE, image_tool, viewer.RUNTIME / "novnc.js",
+        base, base.parent / "guest-ready", EXE, image_tool, viewer.RUNTIME / "novnc.js",
         *(kernel.BOOT / name for name in BOOT_FILES),
     ]
     for path in needed:
@@ -151,8 +151,8 @@ def prepare_test(scratch):
     boot.mkdir()
     for name in ("vmlinuz-virt", "modloop-virt"):
         (boot / name).symlink_to(kernel.BOOT / name)
-    if (VM / "chrome.raw").is_file():
-        (scratch / "chrome.raw").symlink_to(VM / "chrome.raw")
+    if (base.parent / "chrome.raw").is_file():
+        (scratch / "chrome.raw").symlink_to(base.parent / "chrome.raw")
     kernel.build(False, output_dir=boot)
     overlay = scratch / "workspace.qcow2"
     subprocess.run(
@@ -206,20 +206,38 @@ def stage_from_log(line):
     return None
 
 
+def display_port():
+    """Pick a loopback display without attaching to an older guest."""
+    import errno
+
+    for port in range(5905, 5916):
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((viewer.HOST, port))
+                sock.listen()
+            except OSError as error:
+                if error.errno == errno.EADDRINUSE:
+                    continue
+                raise
+            return port
+    raise SystemExit("No free AI OS display port in 5905–5915.")
+
+
 def launch(args, disk, exe, scratch):
     host_model = not args.no_host_model and not args.test
     log = disk.parent / "console.log"
-    ready = VM / "guest-ready"
+    ready = args.disk_directory / "guest-ready"
     profile = machine.select(exe, args.accel, 3 if args.roomy else 2)
     ram = 2560 if args.roomy or not ready.exists() else (1536 if args.lean or args.window else 2048)
     width, height = machine.DISPLAYS[args.display]
     backend = "Hardware acceleration" if profile.accel.startswith("hvf") else "Software emulation"
     print(f"Linux · {backend} · {profile.cores} vCPU · {ram} MiB · {width}×{height}")
-    with socket.socket() as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((viewer.HOST, 5905))
+    rfb_port = display_port()
+    if rfb_port != 5905:
+        print(f"Using local display port {rfb_port}. The usual port is busy.")
     with viewer.ThreadingHTTPServer((viewer.HOST, 8790), viewer.Viewer) as server:
-        server.rfb_port = 5905
+        server.rfb_port = rfb_port
         server.display_info = f"{backend} | {width}x{height}"
         server.stage = "Starting the Linux kernel…"
         server.relay_token = None
@@ -238,7 +256,7 @@ def launch(args, disk, exe, scratch):
         started = time.monotonic()
         with subprocess.Popen(
             command(host_model, server.relay_token, profile, args.display, args.usb, ram,
-                    args.window, disk=disk, power=power),
+                    args.window, disk=disk, power=power, rfb_port=rfb_port),
             cwd=disk.parent,
             start_new_session=True,
             stdin=subprocess.PIPE,
@@ -281,6 +299,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--test", action="store_true",
                      help="Boot a disposable copy of the installed VM without starting host models")
+    cli.add_argument("--test-drive", type=Path, metavar="AI_OS_FOLDER",
+                     help="Test this checkout against an installed portable AI OS disk, read-only")
     cli.add_argument("--window", action="store_true", help="Use a direct Mac display window")
     cli.add_argument("--no-browser", action="store_true", help="Print the display URL only")
     cli.add_argument(
@@ -297,16 +317,25 @@ def main():
     memory.add_argument("--roomy", action="store_true",
                      help="Give larger apps 2.5 GiB and three hardware vCPUs")
     args = cli.parse_args()
-    kernel.workspace()  # Refuse an incomplete portable bundle before creating anything.
+    args.disk_directory = VM
+    if args.test_drive is not None:
+        folder = args.test_drive.expanduser().resolve()
+        args.test = True
+        args.disk_directory = folder / ".runtime/alpine"
+        if not (folder / "PORTABLE.json").is_file():
+            cli.error("Select the portable AI OS folder containing PORTABLE.json.")
+        if not (args.disk_directory / "machine.lock").is_file():
+            cli.error("The portable installation has no machine.lock. Open its desktop once first.")
+    base = kernel.workspace(args.disk_directory)  # Validate before creating anything.
     if not args.test:
         VM.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ai-os-") as directory:
         scratch = Path(directory)
-        lock_path = VM / "machine.lock"
+        lock_path = args.disk_directory / "machine.lock"
         # Respect an existing installation lock without touching its timestamps.
-        if args.test and not lock_path.exists():
+        if args.test and args.test_drive is None and not lock_path.exists():
             lock_path = scratch / "machine.lock"
-        mode = "rb" if args.test and lock_path.parent == VM else "a+"
+        mode = "rb" if args.test and lock_path.parent == args.disk_directory else "a+"
         with lock_path.open(mode) as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -317,7 +346,7 @@ def main():
                 if not args.no_browser and not args.prepare and not args.window:
                     webbrowser.open(URL)
                 return
-            disk, exe = prepare_test(scratch) if args.test else setup()
+            disk, exe = prepare_test(scratch, base) if args.test else setup()
             if args.prepare:
                 return
             if not args.test and not args.no_host_model and (ROOT / ".runtime/ollama/ollama").is_file():

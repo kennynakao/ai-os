@@ -176,24 +176,33 @@ def _experts(info, report):
         return
 
 
-def _metrics(chunk, report):
+def _metrics(chunk, report, usage=None):
     """Ollama timings are in nanoseconds. Generation rate excludes loading and prompt evaluation."""
-    values = {k: v for k, v in chunk.items() if type(v) is int and v >= 0}
+    # Ignore malformed counters instead of letting them overflow SQLite's SUM.
+    values = {
+        k: v for k, v in chunk.items()
+        if type(v) is int and 0 <= v < (2**31 if k.endswith("_count") else 2**63)
+    }
     fields = []
-    if "eval_count" in values:
-        tokens = values["eval_count"]
+    tokens = values.get("eval_count")
+    tps = load_s = None
+    if tokens is not None:
         fields.append(f"{tokens} generated tokens")
         if values.get("eval_duration"):
-            fields.append(f"{tokens * 1_000_000_000 / values['eval_duration']:.1f} tokens/s")
+            tps = tokens * 1_000_000_000 / values["eval_duration"]
+            fields.append(f"{tps:.1f} tokens/s")
     if "total_duration" in values:
         fields.append(f"{values['total_duration'] / 1_000_000_000:.2f}s total")
     elif "eval_duration" in values and values["eval_duration"]:
         fields.append(f"{values['eval_duration'] / 1_000_000_000:.2f}s generation")
     if "load_duration" in values:
-        fields.append(f"{values['load_duration'] / 1_000_000_000:.2f}s load")
+        load_s = values["load_duration"] / 1_000_000_000
+        fields.append(f"{load_s:.2f}s load")
     if "prompt_eval_count" in values:
         fields.append(f"{values['prompt_eval_count']} prompt tokens")
-    if fields:
+    if usage is not None:
+        usage.update(prompt=values.get("prompt_eval_count"), tokens=tokens, tps=tps, load_s=load_s)
+    if fields and report:
         report("metrics", " · ".join(fields))
 
 
@@ -270,7 +279,7 @@ def _final(provider, obj):
                 yield part["text"]
 
 
-def _chunks(model, response, stream, cancel, limit=None, report=None):
+def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None):
     if model not in _CLOUD:
         for raw in response if stream else [response.read()]:
             _check(cancel)
@@ -282,8 +291,7 @@ def _chunks(model, response, stream, cancel, limit=None, report=None):
             yield chunk.get("message", {}).get("content", "")
             if chunk.get("done") is True:
                 _check(cancel)
-                if report:
-                    _metrics(chunk, report)
+                _metrics(chunk, report, usage)
                 reason, count = chunk.get("done_reason"), chunk.get("eval_count")
                 capped = type(limit) is int and limit > 0
                 if reason == "length" and not capped:
@@ -319,7 +327,7 @@ def _chunks(model, response, stream, cancel, limit=None, report=None):
     raise ProviderError("Response ended before the provider confirmed completion.")
 
 
-def chat(model, messages, stream, emit, cancel, *, plan=None, report=None):
+def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage=None):
     """Dispatch exactly one generation. Only visible text reaches the caller."""
     _check(cancel)
     if not isinstance(model, str) or not isinstance(messages, list) or not messages:
@@ -364,7 +372,7 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None):
     _check(cancel)
     parts = []
     with _open(url, body, headers) as response:
-        for part in _chunks(model, response, stream, cancel, limit, report):
+        for part in _chunks(model, response, stream, cancel, limit, report, usage):
             _check(cancel)
             if not isinstance(part, str):
                 raise ProviderError("Received invalid message content.")

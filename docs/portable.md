@@ -15,6 +15,16 @@ Stop a running guest with Control+C in its launcher and wait for Linux to finish
 
 The installed disk is `.runtime/alpine/workspace.qcow2`. It expands with use up to the virtual disk capacity. The launcher refuses a missing or ambiguous portable disk. The Apple Virtualization experiment expects a raw disk, so use the QEMU launchers for portable installations. Test mode reads the external base and writes to a temporary overlay on the Mac. This leaves the installed guest unchanged. The short-lived control pipes also live on the Mac because exFAT cannot store them. The model service keeps its local identity on the Mac.
 
+## Test new code against an installed portable disk
+
+From an updated Mac checkout with its own installed QEMU, boot assets and browser viewer, point the test launcher at the portable AI OS folder. Choose a trusted disk with its desktop stopped. Keep the drive connected until shutdown.
+
+```sh
+./Test\ Desktop.command --test-drive "/Volumes/My Drive/AI OS" --lean
+```
+
+The launcher takes the portable installation lock and reads its disk and optional Chrome image. It uses the current checkout’s desktop overlay, web app, backend and boot tools. Guest writes go to a temporary overlay on the Mac. Test mode disables the host model relay. Stop with Control+C to discard guest changes. This command leaves the installed portable build untouched.
+
 ## Google Chrome on Linux
 
 The prepared SSD includes Google Chrome for ARM64 on a separate read-only disk. Launch it from the second dock icon or the Applications menu. Chromium remains available and continues to host AI OS Chat. Google's [Linux requirements](https://support.google.com/chrome/answer/95346) list Debian and Ubuntu among the supported distributions. This Alpine preview supplies private Debian libraries to the Chrome process. It keeps the sandbox enabled.

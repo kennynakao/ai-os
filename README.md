@@ -4,6 +4,12 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
+## Device Monitor
+
+Open **Monitor.command** on the Mac or **Applications → System → AI OS Device Monitor** on Linux. Inside chat, use the gauge in the sidebar or search for Device Monitor. The [monitor](http://127.0.0.1:8765/monitor) shows elapsed time during local generation, then measured speed, token counts and load time. Use **Compact** to keep it beside a conversation. [Connect the optional USB screen](docs/panel.md) or preview its data in a terminal.
+
+The model library groups suggested downloads by estimated RAM use on the inference host. Compare the small models with the Qwen3 4B, 30B and Qwen3-Next 80B options. Estimates count all model weights. Downloading a large model does not guarantee it can run.
+
 ## Choose a launcher
 
 **Start.command** opens the AI workspace directly on macOS through its Python virtual environment. It uses a Chrome app window if available and falls back to the system browser. **Window.command** opens the full Linux desktop. **Test Desktop.command** boots an installed guest with disposable changes. **Run Tests.command** runs the regression suite. See [portable storage and Chrome](docs/portable.md) for the SSD build and browser installation.

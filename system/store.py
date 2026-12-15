@@ -34,6 +34,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS events(
                   id INTEGER PRIMARY KEY, job TEXT REFERENCES jobs(id) ON DELETE CASCADE,
                   action TEXT, label TEXT, asset TEXT, created REAL);
+                CREATE TABLE IF NOT EXISTS local_runs(
+                  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+                  prompt INTEGER, tokens INTEGER, tps REAL, load_s REAL, ttft_s REAL);
                 CREATE INDEX IF NOT EXISTS event_job ON events(job);
                 CREATE INDEX IF NOT EXISTS event_file ON events(asset);
                 CREATE INDEX IF NOT EXISTS recent_jobs ON jobs(created);
@@ -123,12 +126,36 @@ class Store:
                 (job, action, label, file, time.time()),
             )
 
-    def update(self, job, status, **changes):
+    def update(self, job, status, *, usage=None, **changes):
         changes.update(status=status, updated=time.time())
         assert not set(changes) - {"answer", "reason", "status", "updated", "model"}
         fields = ",".join(k + "=?" for k in changes)
         with self.connect() as db:
             db.execute("UPDATE jobs SET " + fields + " WHERE id=?", (*changes.values(), job))
+            if usage is not None:
+                # Commit counters and the completed answer in the same transaction.
+                assert status == "done"
+                db.execute(
+                    """INSERT INTO local_runs(job,prompt,tokens,tps,load_s,ttft_s)
+                       VALUES(?,?,?,?,?,?)""",
+                    (job, usage.get("prompt"), usage.get("tokens"), usage.get("tps"),
+                     usage.get("load_s"), usage.get("ttft_s")),
+                )
+
+    def local_usage(self):
+        """Read only counters and model names, across retained local generations."""
+        with self.connect() as db:
+            db.execute("BEGIN")
+            total = db.execute("""
+                SELECT count(*) AS runs, coalesce(sum(prompt),0) AS prompt,
+                       coalesce(sum(tokens),0) AS tokens FROM local_runs
+            """).fetchone()
+            recent = db.execute("""
+                SELECT j.model, j.updated AS finished, r.prompt, r.tokens, r.tps,
+                       r.load_s, r.ttft_s FROM local_runs r JOIN jobs j ON j.id=r.job
+                ORDER BY r.rowid DESC LIMIT 20
+            """)
+            return dict(total=dict(total), recent=[dict(row) for row in recent])
 
     def history(self, chat):
         with self.connect() as db:

@@ -16,7 +16,7 @@ def hardware():
 def native_moe(model):
     # Family tags describe an architecture. Expert counts come from /show at call time.
     family = str(model.get("family", "")).lower()
-    return ("moe" in family or family in {"qwen4exp", "mixtral"}
+    return ("moe" in family or family in {"qwen4exp", "qwen3next", "mixtral"}
             or model["name"].lower() == GRANITE)
 
 
@@ -36,6 +36,36 @@ def memory_check(model, hw):
     else:
         message = ""
     return dict(estimated=estimate, blocked=message, moe=native_moe(model))
+
+
+# Published download sizes in decimal bytes. Final admission uses the actual
+# installed weights, runtime residency and current host measurements.
+CATALOG = (
+    ("qwen2.5:0.5b", 398, "qwen2", "Compact 4-bit chat for small devices."),
+    ("gemma3:1b", 806, "gemma3", "Short answers and multilingual tasks."),
+    ("granite3.1-moe:1b-instruct-q4_K_M", 834, "granitemoe", "Uses 8 of 32 routed experts per token."),
+    ("llama3.2:1b", 1300, "llama", "Everyday chat and short summaries."),
+    ("qwen3:4b", 2500, "qwen3", "General chat, writing and coding."),
+    ("qwen3:30b", 19000, "qwen3moe", "30B model with about 3B active parameters per token."),
+    ("qwen3-next:80b-a3b-instruct-q4_K_M", 50000, "qwen3next",
+     "80B instruction model with about 3B active parameters per token."),
+)
+
+
+def suggestions(hw, installed):
+    present = {m["name"].lower() for m in installed}
+    cards = []
+    for name, mb, family, note in CATALOG:
+        if name.lower() in present:
+            continue
+        model = dict(name=name, size=mb * 1_000_000, family=family)
+        fit = memory_check(model, hw)
+        if not hw.get("ram_total") or hw.get("ram_available") is None:
+            # Known total can still rule a model out even with no free RAM reading.
+            if not hw.get("ram_total") or fit["estimated"] <= hw["ram_total"]:
+                fit["blocked"] = "Available memory is unknown."
+        cards.append(dict(**model, **fit, note=note))
+    return cards
 
 
 def rank(model, mode, small):

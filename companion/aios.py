@@ -104,8 +104,10 @@ def require_free(number):
             ) from exc
 
 
-def open_workspace(number, browser):
+def open_workspace(number, browser, *, monitor=False):
     address = f"http://{LOOPBACK}:{number}/"
+    if monitor:
+        address += "monitor"
     print(f"AI OS  ·  {address}", flush=True)
     if browser == "chrome" and sys.platform == "darwin":
         # Send a single fixed loopback app URL to Chrome. Do not change the
@@ -131,7 +133,7 @@ def open_workspace(number, browser):
         print("Open the URL above in your browser.")
 
 
-def supervise(command, number, browser, remote=False):
+def supervise(command, number, browser, remote=False, *, monitor=False):
     """Keep the service or SSH session attached to the current terminal."""
     timeout = 120 if remote else 25
     try:
@@ -146,7 +148,7 @@ def supervise(command, number, browser, remote=False):
                     "Keep this window open. Press Ctrl+C to "
                     + ("close the tunnel." if remote else "stop AI OS.")
                 )
-                open_workspace(number, browser)
+                open_workspace(number, browser, monitor=monitor)
                 return child.wait()
             if time.monotonic() >= deadline:
                 hint = (
@@ -169,10 +171,10 @@ def supervise(command, number, browser, remote=False):
                 child.wait()
 
 
-def start(number, browser):
+def start(number, browser, *, monitor=False):
     if health(number):
         print("AI OS is already running on this port. Reusing the connection.")
-        open_workspace(number, browser)
+        open_workspace(number, browser, monitor=monitor)
         return 0
     require_free(number)
     python = environment()
@@ -187,7 +189,8 @@ def start(number, browser):
         except (subprocess.SubprocessError, OSError) as error:
             print(f"Could not start local Ollama ({error}). Continuing with AI OS.", flush=True)
     print("Starting AI OS on this computer …", flush=True)
-    return supervise([str(python), "-E", "-B", "-m", "system", "--port", str(number)], number, browser)
+    return supervise([str(python), "-E", "-B", "-m", "system", "--port", str(number)],
+                     number, browser, monitor=monitor)
 
 
 def ssh_command(host):
@@ -241,6 +244,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Run AI OS here or connect to a Raspberry Pi.")
     sub = parser.add_subparsers(dest="action")
     local = sub.add_parser("start", help="Start the laptop workspace (default)")
+    local.add_argument("--monitor", action="store_true", help="Open Device Monitor beside chat")
     local.add_argument("--chrome", action="store_true", help="Use a Mac Chrome app window when available")
     remote = sub.add_parser("connect", help="Open a Raspberry Pi workspace over SSH")
     remote.add_argument("host", type=destination, help="user@hostname or SSH alias")
@@ -261,7 +265,8 @@ def main(argv=None):
         return tunnel(args.host, args.port, args.remote_port, not args.no_browser)
     if args.action is None:
         return start(LOCAL_PORT, True)
-    return start(args.port, False if args.no_browser else ("chrome" if args.chrome else True))
+    return start(args.port, False if args.no_browser else ("chrome" if args.chrome else True),
+                 monitor=args.monitor)
 
 
 def interrupted(_signal, _frame):

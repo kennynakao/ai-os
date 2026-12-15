@@ -2,6 +2,18 @@
 
 Start with **Auto** and a compact quantized chat model. Use **Settings → Local performance** to see the actual inference host, memory estimate, thermal pressure, model choice and the next request's limits. Search works entirely on files and needs no model. **View activity** records the requested budget and, when available, the measured generation speed, prompt size, load time and expert configuration. A token is part of a word or symbol. The speed metric excludes loading and reading the prompt.
 
+## Before a download
+
+**Models & harnesses** separates models that likely fit from those needing a memory check. The listed sizes are approximate registry snapshots. RAM planning adds 12.5% plus 192 MiB to the file size and reserves separate OS headroom. Checks are repeated using actual installed sizes at request time. A loaded model can change free RAM. The workspace disk reading may differ from the model storage disk, especially on a relay.
+
+| Optional download | Listed file size | Estimated RAM before OS reserve |
+| --- | --- | --- |
+| [Qwen3 4B](https://ollama.com/library/qwen3:4b) | 2.5 GB | 2.8 GiB |
+| [Qwen3 30B](https://ollama.com/library/qwen3:30b) | 19 GB | 20.1 GiB |
+| [Qwen3-Next 80B Instruct Q4](https://ollama.com/library/qwen3-next:80b-a3b-instruct-q4_K_M) | 50 GB | 52.6 GiB |
+
+[Device Monitor](panel.md) shows up to 20 recent local replies. Its history starts with new generations after installation. Deleting a conversation removes its measurements and updates the aggregate. Runs with missing counters contribute only their reported counts. The first-text timer records the first visible model fragment received by the service, including preparation time, when streaming is on.
+
 ## Which model belongs on a small device?
 
 | Model | Published download | Why consider it |

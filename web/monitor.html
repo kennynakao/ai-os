@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#1a1b1d">
+  <title>Device Monitor · AI OS</title>
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/monitor.css">
+  <script src="/monitor.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="/icon.svg" alt="AI OS" width="33" height="33">
+      <h1>Device Monitor</h1>
+      <button id="compact" aria-pressed="false" title="Toggle compact view">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="M3 12h14"/></svg>
+        <span>Compact</span>
+      </button>
+      <a href="/#chat" id="chat" title="Open AI OS chat" aria-label="Open AI OS chat">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 13a7.4 7.4 0 1 0-12-1l-1 5 5-1a7.4 7.4 0 0 0 8-3Z"/></svg>
+        <span>Chat</span>
+      </a>
+    </header>
+    <div id="lost" role="alert" hidden>Connection lost. <button id="retry">Reconnect</button></div>
+    <section id="display" class="display" aria-label="Local inference" data-empty="true">
+      <div class="headline"><div id="status" role="status">Connecting</div><span id="clock"></span></div>
+      <h2 id="model">Local inference</h2>
+      <div id="welcome">
+        <p>Send a message in Chat to measure response time, generation speed and token use. Only local model replies appear here.</p>
+        <a href="/#chat">Open Chat <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="readout">
+        <div class="primary">
+          <div id="rate-label" class="subtitle">Last generation</div>
+          <div class="figure"><strong id="speed">—</strong><span id="unit">tok/s</span></div>
+        </div>
+        <div class="graph">
+          <div id="plot" role="img" aria-label="Waiting for generation speeds"></div>
+          <div id="plotCaption">Speed per reply</div>
+        </div>
+      </div>
+      <div class="numbers">
+        <div><span>Input tokens</span><strong id="input">—</strong></div>
+        <div><span>Output tokens</span><strong id="output">—</strong></div>
+        <div><span>First text</span><strong id="first">—</strong></div>
+        <div><span>Model load</span><strong id="load">—</strong></div>
+      </div>
+      <div id="mini"><span id="mini-tokens"></span><span id="mini-heat"></span></div>
+    </section>
+    <div class="expanded">
+      <section class="resources" aria-label="Host and usage">
+        <div>
+          <h3>Available memory</h3>
+          <strong id="memory">—</strong>
+          <div id="meter" hidden><div></div></div>
+          <small id="capacity"></small>
+        </div>
+        <div>
+          <h3>Thermal pressure</h3>
+          <strong id="heat">—</strong>
+          <small id="sensor"></small>
+        </div>
+        <div>
+          <h3>Total tokens</h3>
+          <strong id="total">—</strong>
+          <small id="breakdown"></small>
+        </div>
+      </section>
+      <section class="history" aria-labelledby="recent-heading">
+        <div class="bar">
+          <h2 id="recent-heading">Recent replies</h2>
+          <label><select id="filter" aria-label="Filter recent replies by model"><option value="">All models</option></select></label>
+        </div>
+        <p id="empty">Completed replies will appear here.</p>
+        <div class="scroll" hidden>
+          <table>
+            <thead><tr><th>Model</th><th>Time</th><th>Input</th><th>Output</th><th>First text</th><th>tok/s</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p class="hint">Last 20 completed local replies. Speed excludes loading and prompt processing. First text is timed when streaming. Totals cover saved local replies since this monitor was added.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

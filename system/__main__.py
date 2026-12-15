@@ -14,6 +14,9 @@ from .engine import Engine, checked
 WEB = Path(__file__).resolve().parents[1] / "web"
 STATIC = {
     "/": "index.html",
+    "/monitor": "monitor.html",
+    "/monitor.js": "monitor.js",
+    "/monitor.css": "monitor.css",
     "/app.js": "app.js",
     "/style.css": "style.css",
     "/workspace.js": "workspace.js",
@@ -74,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"error": "Use the local AI OS interface."}, 403)
         app = self.server.engine
         if self.command == "GET":
+            if path == "/api/monitor":
+                return self.send(app.monitor())
             if path == "/api/state":
                 return self.send(app.state())
             if path.startswith("/api/messages/"):

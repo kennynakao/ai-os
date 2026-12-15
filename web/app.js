@@ -24,6 +24,7 @@ const icons = {
 
   chat: 'M20 12a8 8 0 0 1-12 7l-5 1 1.7-4.5A8 8 0 1 1 20 12Z',
   library: 'M4 4v16m4-16v16m4-15v15m3-15 5 14',
+  gauge: 'M4 19a10 10 0 1 1 16 0H4zm8-5 5-6M6 12h1m5-6v1m5 5h1M11 15a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
   pulse: 'M2 12h5l3-8 4 16 3-8h5',
   data: 'M4 6a8 3 0 1 1 16 0 8 3 0 1 1-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
   settings: 'M4 7h5m4 0h7M4 17h10m4 0h2M9 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0m5 10a2 2 0 1 1 4 0 2 2 0 1 1-4 0',
@@ -70,12 +71,6 @@ const names = {
   host: 'Environment',
 };
 
-const catalog = [
-  ['qwen2.5:0.5b', '398 MB · Dense 4-bit model for small devices.'],
-  ['granite3.1-moe:1b-instruct-q4_K_M', '834 MB · Native MoE. Routes each token to 8 of 32 experts.'],
-  ['llama3.2:1b', 'Small language model for everyday tasks.'],
-  ['gemma3:1b', 'Text generation and multilingual tasks.'],
-];
 let state,
   view = 'chat',
   chat = '',
@@ -352,6 +347,24 @@ function compose() {
     .join('');
   updateComposer();
 }
+const monitorButton = () => btn('monitor', '', icon('gauge') + 'Device Monitor', 'border');
+function modelDownloads() {
+  const cards = state.suggestions || [];
+  const item = (m) =>
+    `<article class="card model-download"><h3>${e(m.name)}</h3>
+      <small>${fmt(m.size)} download · ${m.moe ? 'MoE' : 'Dense'}</small>
+      <p>${e(m.note)}</p>
+      <div class="model-fit"><strong>~${(m.estimated / 2 ** 30).toFixed(1)} GiB RAM</strong>
+      <small>${e(m.blocked || 'Within the current estimate')}</small></div>
+      ${btn('pull', m.name, icon('download') + 'Download', 'border')}</article>`;
+  const ready = cards.filter(m => !m.blocked);
+  const others = cards.filter(m => m.blocked);
+  const grid = (items) => '<div class="grid">' + items.map(item).join('') + '</div>';
+  return (ready.length ? section('Likely to fit') + grid(ready) : '') +
+    (others.length ? `<details class="other-models"><summary>Check memory before downloading (${others.length})</summary>
+      <p>These models may exceed the inference host’s available RAM. Even a sparse model needs room for its full weights. You can download one for later.</p>
+      ${grid(others)}</details>` : '');
+}
 function library() {
   const inv = state.inventory,
     offline = !inv.online;
@@ -362,13 +375,6 @@ function library() {
     )
     .join('');
   const pending = state.jobs.find((j) => j.kind === 'download' && active(j));
-  const cards = catalog
-    .filter((c) => !inv.models.find((m) => m.name.toLowerCase() === c[0].toLowerCase()))
-    .map(
-      ([name, info]) =>
-        `<div class="card"><h3>${e(name)}</h3><p>${info}</p>${btn('pull', name, icon('download') + 'Download', 'border')}</div>`,
-    )
-    .join('');
   return (
     intro(
       'Model library',
@@ -382,7 +388,7 @@ function library() {
     `<div class="panel">${installed}<div class="row">${icon('search')}<div><strong>File search</strong><small>Built-in tool · Find passages in up to four text files without a language model.</small></div>${btn('use', 'search', 'Use in chat', 'border')}</div></div>` +
     (pending ? section('Downloading') + jobRow(pending) : '') +
     (!offline && !pending
-      ? (cards ? section('Available to download') + '<div class="grid">' + cards + '</div>' : '') +
+      ? modelDownloads() +
         section('Ollama library') +
         `<form class="line" id="custom"><input type="text" placeholder="Model name, e.g. qwen3:0.6b" required maxlength="100" aria-label="Ollama model name"><button class="primary">Download</button></form><p class="dim">Downloads contact the model registry. ${fmt(state.host.free)} free on the workspace disk.</p>`
       : '') +
@@ -408,7 +414,7 @@ function settings() {
 function environment() {
   const h = state.host;
   return (
-    intro('Environment', 'The runtime serving this window.') +
+    intro('Environment', 'The runtime serving this window.', monitorButton()) +
     `<div class="panel">${[
       ['Device', hostName()],
       ['Python', h.python + ' · ' + h.arch],
@@ -436,7 +442,7 @@ function render(force = false) {
     chat,
     view === 'chat' ? [turns, state.inventory.models.length] : state.jobs.map((j) => [j.updated, j.progress]),
     state.prefs,
-    view === 'settings' ? state.compute : view === 'library' ? state.compute?.fits : undefined,
+    view === 'settings' ? state.compute : view === 'library' ? [state.compute?.fits, state.suggestions] : undefined,
     state.inventory,
     state.files.map((f) => f.id),
     state.events.length,
@@ -444,6 +450,7 @@ function render(force = false) {
   if (pageKey !== key || force) {
     if (view === 'settings' && !force &&
         $('pane').contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
+    const openModels = document.querySelector('.other-models')?.open;
     const openHelp = document.querySelector('.resource-help')?.open;
     if (view === 'library' && $('custom')?.querySelector('input').value && !force) return;
     pageKey = key;
@@ -453,6 +460,7 @@ function render(force = false) {
           ? startScreen()
           : transcript()
         : `<div class="page">${{ library, activity, data: mapView, settings, host: environment }[view]()}</div>`;
+    if (openModels && view === 'library' && document.querySelector('.other-models')) document.querySelector('.other-models').open = true;
     if (openHelp && view === 'settings') document.querySelector('.resource-help').open = true;
     if (force) el.scrollTop = 0;
     if (view === 'chat' && !home && (bottom || force)) el.scrollTop = el.scrollHeight;
@@ -579,6 +587,14 @@ function choose() {
 }
 async function action(a, id) {
   if (a === 'reconnect') return tick();
+  if (a === 'monitor') {
+    close();
+    toggleHistory(false);
+    const panel = window.open('/monitor', 'aiosDeviceMonitor', 'popup,width=865,height=740,resizable=yes,scrollbars=yes');
+    if (panel) panel.focus();
+    else toast('Allow pop-ups for AI OS or open /monitor in a new tab.');
+    return;
+  }
   if (!state) return toast('Waiting for the workspace to connect.');
   if (locked) return;
   if (a === 'quick') return quickSearch();
@@ -654,9 +670,12 @@ async function action(a, id) {
     return;
   }
   if (a === 'pull') {
+    const item = state.suggestions?.find(m => m.name.toLowerCase() === id.toLowerCase());
+    const warning = item ? ' Approximate download size is ' + fmt(item.size) + '.' +
+      (item.blocked ? ' ' + item.blocked + ' It may not run on this host.' : '') : '';
     if (
       !confirm(
-        'Download ' + id + ' from the Ollama registry to this host? This uses disk space and network data.',
+        'Download ' + id + ' from the Ollama registry to this host? This uses disk space and network data.' + warning,
       )
     )
       return;

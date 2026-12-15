@@ -55,7 +55,7 @@ function activityList(filter) {
 }
 
 function activity() {
-  const heading = intro('Activity', 'Open a task to see the steps, model calls and files it used.');
+  const heading = intro('Activity', 'Open a task to see the steps, model calls and files it used.', monitorButton());
   if (!state.jobs.length)
     return heading + empty('pulse', 'No activity yet', 'Conversations and model downloads will appear here.',
       btn('new', '', 'Start a chat', 'primary'));

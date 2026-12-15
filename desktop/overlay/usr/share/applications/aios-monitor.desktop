@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AI OS Device Monitor
+Comment=Check local model speed, token usage, memory and temperature
+Icon=/usr/share/ai-os/icons/monitor.svg
+Exec=/usr/local/bin/aios-open monitor
+Terminal=false
+StartupNotify=false
+Categories=System;Monitor;
+Keywords=AI;Models;Performance;Speed;Tokens;Memory;Temperature;

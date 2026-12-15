@@ -1,6 +1,7 @@
 AI OS    /    Mac and Linux
 
 Start.command            Open the fastest local chat in Chrome using Python.
+Monitor.command          See local model speed, memory and total tokens.
 Window.command           Run the Linux desktop in a Mac window.
 Desktop.command          Run Linux in the browser with a shortcut menu.
 Test Desktop.command     Run Linux without saving changes.

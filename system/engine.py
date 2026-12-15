@@ -34,6 +34,8 @@ class Engine:
         self.active = {}
         self.governor = compute.Governor()
         self.catalog = None
+        self._monitor_revision = None
+        self._monitor_usage = None
         self.last_check = 0
 
     def inventory(self, force=False):
@@ -41,6 +43,32 @@ class Engine:
             self.catalog = providers.inventory()
             self.last_check = time.monotonic()
         return self.catalog
+
+    def monitor(self):
+        """Status-only view for the device display. Never load conversation contents."""
+        # The native and relay probes each cache readings for three seconds.
+        # Sample outside the worker lock so a slow sensor cannot delay a stop.
+        sample = compute.hardware()
+        keys = ("cpu_count", "ram_total", "ram_available", "thermal", "temp_c", "source")
+        hardware = {k: sample.get(k) for k in keys}
+        with self.lock:
+            # Avoid opening SQLite on every frame of an idle USB display.
+            revision = self.store.revision
+            if revision != self._monitor_revision:
+                self._monitor_usage = self.store.local_usage()
+                self._monitor_revision = revision
+            usage = self._monitor_usage
+            active = next((w for w in self.active.values() if w.get("plan")), None)
+            current = dict(state="idle", model=None, elapsed_s=None, streaming=None)
+            if active:
+                current.update(
+                    state="stopping" if active["stop"].is_set() else "running",
+                    model=active["model"],
+                    elapsed_s=time.monotonic() - active["started"],
+                    streaming=active["stream"],
+                )
+        return dict(**current, hardware=hardware, total=usage["total"].copy(),
+                    recent=[row.copy() for row in usage["recent"]])
 
     def sync(self, body):
         """Read one workspace view or just the active changes since the previous poll."""
@@ -91,6 +119,7 @@ class Engine:
             plan = self.governor.snapshot(inventory, state["prefs"].get("compute", "auto"))
             state.update(
                 compute=plan,
+                suggestions=compute.suggestions(plan["hardware"], inventory["models"]),
                 inventory=inventory,
                 harnesses=harnesses.HARNESSES,
                 cloud_models={k: providers.cloud_model(k) for k in CLOUD},
@@ -161,6 +190,7 @@ class Engine:
             job = self.store.new_job(chat, prompt, route.model)
             work = dict(
                 chat=chat,
+                started=time.monotonic(),
                 prepared=prepared,
                 plan=plan,
                 prompt=prompt,
@@ -236,6 +266,7 @@ class Engine:
 
     def _run(self, job, work):
         stop, model = work["stop"], work["model"]
+        usage = {} if work.get("plan") else None
 
         def log(action, text, asset=None):
             return self.store.event(job, action, text, asset)
@@ -257,6 +288,9 @@ class Engine:
             if isinstance(delta, dict):
                 work["progress"] = delta
             else:
+                # Only streaming makes the first visible fragment observable.
+                if usage is not None and work["stream"] and delta and not work["partial"]:
+                    usage["ttft_s"] = time.monotonic() - work["started"]
                 work["partial"] += delta
 
         try:
@@ -312,13 +346,13 @@ class Engine:
                     "Ollama  /  " + model + "  /  " + str(len(history)) + " earlier messages",
                 )
                 answer = providers.chat(model, messages, work["stream"], emit, stop,
-                                        plan=plan, report=log)
+                                        plan=plan, report=log, usage=usage)
                 self.last_check = 0
             with self.lock:
                 if stop.is_set():
                     raise InterruptedError()
                 log("write", "Saved answer on this device." if not work.get("pull") else answer)
-                self.store.update(job, "done", answer=answer)
+                self.store.update(job, "done", answer=answer, usage=usage)
                 self.active.pop(job, None)
         except Exception as error:
             with self.lock:

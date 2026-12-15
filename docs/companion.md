@@ -4,7 +4,7 @@ Run a local workspace in a Python virtual environment or open a Raspberry Pi wor
 
 ## On macOS
 
-Use a checkout of the project with Python 3.9 or later. In Terminal, from the project root, run `./companion/build-mac.sh` once. Double-click **AI OS.app** in the companion folder and choose the Linux desktop, chat on this Mac or the local Python environment. The Pi option opens a Terminal prompt for the destination and a choice of browser or shell. Keep the app inside its folder. To put a shortcut on your desktop, make a Finder alias.
+Use a checkout of the project with Python 3.9 or later. In Terminal, from the project root, run `./companion/build-mac.sh` once. Double-click **AI OS.app** in the companion folder and choose the Linux desktop, chat on this Mac, Device Monitor or the local Python environment. The Pi option opens a Terminal prompt for the destination and a choice of browser or shell. Keep the app inside its folder. To put a shortcut on your desktop, make a Finder alias.
 
 You can also launch each action directly without building the menu.
 
@@ -12,6 +12,7 @@ You can also launch each action directly without building the menu.
 | --- | --- |
 | `Desktop.command` | The [Linux virtual desktop](desktop.md) on an Apple silicon Mac |
 | `Start.command` | A local workspace at http://127.0.0.1:8765/ |
+| `Monitor.command` | The [Device Monitor](panel.md) for the Mac workspace |
 | `Environment.command` | A terminal at the project root with the local virtual environment active |
 | `companion/Connect.command` | A connection to your Pi's workspace or virtual environment |
 

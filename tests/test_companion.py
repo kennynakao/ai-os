@@ -75,7 +75,7 @@ class CompanionTests(unittest.TestCase):
         ):
             self.assertEqual(aios.main([]), 0)
         run.assert_not_called()
-        show.assert_called_once_with(8765, True)
+        show.assert_called_once_with(8765, True, monitor=False)
 
     def test_runtime_failure_keeps_local_workspace_available(self):
         with (

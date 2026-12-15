@@ -25,6 +25,20 @@ class BudgetTests(unittest.TestCase):
         self.hw = hw.start()
         self.addCleanup(hw.stop)
 
+    def test_download_suggestions_and_actual_admission_use_full_weights(self):
+        for total, available in ((4, 3), (16, 12), (64, 60)):
+            hw = device(total=total * compute.GIB, available=available * compute.GIB)
+            cards = compute.suggestions(hw, [DENSE, SPARSE])
+            self.assertEqual(len(cards), 5)
+            for card in cards:
+                self.assertEqual(card["blocked"], compute.memory_check(card, hw)["blocked"])
+                self.assertNotIn(card["name"].lower(), (DENSE["name"], compute.GRANITE))
+            large = next(m for m in cards if m["name"].startswith("qwen3-next:"))
+            self.assertTrue(large["moe"])
+            self.assertGreater(large["estimated"], 50_000_000_000)
+            self.assertEqual(bool(large["blocked"]), total < 64)
+        self.assertTrue(all(m["blocked"] for m in compute.suggestions(device(available=None), [])))
+
     def test_full_weights_and_explicit_selection(self):
         plan = self.gov.snapshot(INVENTORY, "experts")
         self.assertEqual(plan["recommended"], SPARSE["name"])

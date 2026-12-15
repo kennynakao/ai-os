@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loopback-only noVNC viewer for QEMU. The only backend is local TCP port 5905."""
+"""Loopback-only noVNC viewer for QEMU. The backend is a local QEMU display port."""
 
 import argparse
 import base64

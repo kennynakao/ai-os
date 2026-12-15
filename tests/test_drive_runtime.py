@@ -107,6 +107,55 @@ class DriveRuntimeTests(unittest.TestCase):
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.root.rglob("*")})
         self.assertEqual(self.qcow.read_bytes(), b"persistent")
 
+    def test_explicit_drive_uses_its_disk_and_chrome_with_checkout_code(self):
+        external = self.root / "Another installation"
+        base = external / ".runtime/alpine"
+        base.mkdir(parents=True)
+        (external / "PORTABLE.json").touch()
+        for name in ("workspace.qcow2", "guest-ready", "chrome.raw", "machine.lock"):
+            (base / name).write_bytes(b"unchanged")
+        self.raw.write_bytes(b"local guest")
+        before = {p: p.stat().st_mtime_ns for p in self.root.rglob("*")}
+
+        def inspect(args, disk, exe, scratch):
+            self.assertTrue(args.test)
+            self.assertEqual(args.disk_directory.resolve(), base.resolve())
+            self.assertEqual(disk.parent, scratch)
+            self.assertEqual((scratch / "chrome.raw").resolve(), (base / "chrome.raw").resolve())
+            self.assertTrue((scratch / "boot/ai-initramfs").is_file())
+
+        with patch.object(sys, "argv", ["run.py", "--test-drive", str(external)]), \
+             patch.object(os, "umask"), patch("subprocess.run") as call, \
+             patch.object(run, "launch", side_effect=inspect) as launch:
+            run.main()
+        launch.assert_called_once()
+        self.assertEqual(Path(call.call_args.args[0][-2]), (base / "workspace.qcow2").resolve())
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.root.rglob("*")})
+
+    def test_drive_without_marker_or_lock_never_uses_local_guest(self):
+        import io
+        self.raw.touch()
+        self.ready.touch()
+        for exists in (False, True):
+            if exists:
+                self.portable.touch()
+            with patch.object(sys, "argv", ["run.py", "--test-drive", str(self.root)]), \
+                 patch.object(sys, "stderr", io.StringIO()), patch.object(os, "umask"), \
+                 patch.object(run, "setup") as setup, self.assertRaises(SystemExit):
+                run.main()
+            setup.assert_not_called()
+
+    def test_busy_display_uses_free_loopback_port(self):
+        import errno
+        with patch.object(run.socket, "socket") as sock:
+            bind = sock.return_value.__enter__.return_value.bind
+            bind.side_effect = [OSError(errno.EADDRINUSE, "busy"), None]
+            port = run.display_port()
+            self.assertEqual(port, 5906)
+            bind.assert_called_with(("127.0.0.1", port))
+        cmd = run.command(False, rfb_port=port)
+        self.assertEqual(cmd[cmd.index("-vnc") + 1], "127.0.0.1:6")
+
     def test_metadata_and_guest_permissions_independent_of_host(self):
         bin_dir = self.root / "vm/guest/usr/local/bin"
         bin_dir.mkdir(parents=True)

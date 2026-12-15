@@ -121,7 +121,8 @@ function quickSearch() {
 }
 function quickResults(query) {
   const groups = [
-    ['Actions', [['new','','New chat','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness']]],
+    ['Actions', [['new','','New chat','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness'],
+      ['monitor','','Device Monitor','gauge','speed tokens tps thermal temperature memory ram performance display']]],
     ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph])],
     ['Chats', conversations().map(({id,title,pinned}) => ['chat',id,title,pinned ? 'pin':'chat'])],
     ['Files', state.files.map(({id,name}) => ['file',id,name,'file'])],
