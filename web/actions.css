@@ -1,0 +1,105 @@
+.action-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.action-form label, .action-source summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.action-form .line, .action-source summary {
+  justify-content: space-between;
+}
+.action-form textarea, .action-form input[type="text"], .action-source {
+  background: #212121;
+  color: var(--ink);
+  border-radius: 12px;
+  padding: 12px 14px;
+  font-size: 14px;
+}
+.action-form textarea:focus-visible { outline: 1px solid #818181; }
+.action-form #action-text { max-height: min(115px, 18dvh); }
+.action-source { padding: 0 14px; min-width: 0; }
+.action-source summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 0;
+}
+.action-source summary::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid var(--dim);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin: 0 3px 4px 2px;
+}
+.action-source[open] summary::after { transform: rotate(225deg); margin-top: 5px; }
+.action-source small { margin-left: auto; white-space: nowrap; }
+.action-source pre { background: none; padding: 0; max-height: 160px; color: #ccc; }
+.action-source > small { display: block; margin-bottom: 12px; }
+.action-form .buttons { justify-content: end; margin-top: 4px; font-size: 14px; }
+.recipe-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 6px;
+  margin: 6px 0;
+}
+.recipe-choice { background: #ffffff08; font-size: 13px; padding: 10px; gap: 7px; }
+.recipe-choice:hover { background: #414141; }
+.recipe-choice .svg { width: 16px; height: 16px; }
+.recipe-choice[aria-pressed="true"] { color: #161619; background: var(--ink); font-weight: 600; }
+#content-hits { color: var(--dim); font-size: 13px; }
+#content-hits:not(:empty):not(:has(button)) { padding: 16px 12px; }
+#content-hits .result-text { min-width: 0; flex: 1; }
+#content-hits .line { justify-content: space-between; }
+#content-hits strong { color: var(--ink); font-size: 14px; font-weight: 550; }
+#content-hits small { white-space: nowrap; }
+#content-hits .excerpt {
+  margin-top: 3px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.5;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: #c3c3c3;
+}
+#content-hits mark, #hit-line {
+  background: #50627b;
+  color: #fff;
+  border-radius: 3px;
+}
+.matched-turn { box-shadow: -3px 0 0 #a2caff; padding-left: 12px; }
+@media (max-width: 515px) {
+  .recipe-list { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .recipe-choice { padding: 9px; font-size: 12px; }
+  .action-form .buttons { gap: 5px; font-size: 13px; }
+}
+@media (max-height: 550px) {
+  .recipe-list { margin: 0; }
+  .recipe-choice { padding: 6px; font-size: 12px; }
+  .action-form { gap: 7px; }
+}
+
+#modal:has(.evidence) { width: min(1000px, 95vw); }
+.evidence { display: grid; grid-template-columns: 1fr 1.2fr; gap: 22px; margin: 20px 0 14px; }
+.evidence section { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.evidence h3 { font-size: 13px; color: #c6c6c6; font-weight: 550; }
+.evidence-answer, .source-lines { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.65; }
+.evidence-answer { max-height: min(53dvh, 500px); padding-right: 10px; }
+.evidence select, .evidence .find-box, .source-lines { background: #212121; font-size: 13px; }
+.evidence select { width: 100%; text-overflow: ellipsis; }
+.source-lines { height: clamp(130px, 33dvh, 338px); border-radius: 10px; padding: 10px 14px; }
+.source-lines > div { display: grid; grid-template-columns: max-content 1fr; gap: 12px; padding: 4px 0; }
+.source-lines > div > span:first-child { font: 12px/1.8 ui-monospace,monospace; color: #a9c5ec; }
+.source-lines mark { background: #50627b; color: white; }
+.evidence [data-act="next-lines"] svg { transform: rotate(180deg); }
+@media (max-width: 680px) {
+  .evidence { grid-template-columns: 1fr; gap: 12px; margin-top: 8px; }
+  .evidence-answer { max-height: 18dvh; }
+  .source-lines { height: 25dvh; }
+}

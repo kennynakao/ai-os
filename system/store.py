@@ -7,9 +7,27 @@ import time
 import uuid
 from pathlib import Path
 
+from .search import find_matches
+
 
 def uid():
     return uuid.uuid4().hex
+
+
+def validate_upload(name, content):
+    """Apply the same bounds to desktop handoffs and browser uploads."""
+    if (
+        not isinstance(name, str)
+        or not 1 <= len(name.strip()) <= 128
+        or any(ord(k) < 32 or k in "/\\" for k in name)
+    ):
+        raise ValueError("Use a simple file name.")
+    if not isinstance(content, str) or "\0" in content:
+        raise ValueError("Only plain text files are supported.")
+    size = len(content.encode())
+    if size > 250000 or not content.strip():
+        raise ValueError("Choose a non-empty UTF-8 file of at most 250 KB.")
+    return size
 
 
 class Store:
@@ -85,23 +103,27 @@ class Store:
                            [(k, json.dumps(v)) for k, v in changes.items()])
 
     def upload(self, name, content):
-        if (
-            not isinstance(name, str)
-            or not 1 <= len(name.strip()) <= 128
-            or any(ord(k) < 32 or k in "/\\" for k in name)
-        ):
-            raise ValueError("Use a simple file name.")
-        if not isinstance(content, str) or "\0" in content:
-            raise ValueError("Only plain text files are supported.")
-        size = len(content.encode())
-        if size > 250000 or not content.strip():
-            raise ValueError("Choose a non-empty UTF-8 file of at most 250 KB.")
-        fid = uid()
+        return self.upload_many([{"name": name, "content": content}])[0]
+
+    def upload_many(self, items):
+        """Validate a whole selection before publishing any saved copies."""
+        if not isinstance(items, list) or not 1 <= len(items) <= 4:
+            raise ValueError("Choose one to four text files.")
+        rows = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("Expected a file name and text.")
+            name, content = item.get("name"), item.get("content")
+            size = validate_upload(name, content)
+            rows.append((uid(), name, size, content, time.time()))
         with self.connect() as db:
-            db.execute(
-                "INSERT INTO files VALUES(?,?,?,?,?)", (fid, name, size, content, time.time())
-            )
-        return fid
+            db.executemany("INSERT INTO files VALUES(?,?,?,?,?)", rows)
+        return [row[0] for row in rows]
+
+    def search(self, query):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            return {"matches": find_matches(db, query)}
 
     def file(self, fid):
         with self.connect() as db:

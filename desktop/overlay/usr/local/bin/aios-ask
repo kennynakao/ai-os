@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Pass an explicit selection to the local review window. No background reader."""
+
+import ctypes as c
+import os
+import runpy
+import sys
+
+
+def desktop():
+    # Use the GTK already shipped with Thunar. This also works on existing
+    # offline installations without PyGObject, xclip or a clipboard manager.
+    gtk = c.CDLL("libgtk-3.so.0")
+    if not gtk.gtk_init_check(None, None):
+        raise RuntimeError("Open AI OS in a graphical desktop session.")
+    return gtk
+
+
+def selection():
+    gtk = desktop()
+    # GDK_SELECTION_PRIMARY is GDK_MAKE_ATOM(1). Never fall back to CLIPBOARD.
+    gtk.gtk_clipboard_get.restype = c.c_void_p
+    primary = gtk.gtk_clipboard_get(c.c_void_p(1))
+    gtk.gtk_clipboard_wait_for_text.restype = c.c_void_p
+    data = gtk.gtk_clipboard_wait_for_text(c.c_void_p(primary)) if primary else None
+    if data:
+        try:
+            text = c.string_at(data).decode("utf-8")
+        finally:
+            c.CDLL("libglib-2.0.so.0").g_free(c.c_void_p(data))
+        if text.strip():
+            return text
+    raise ValueError("Highlight some text first, then press Ctrl+Alt+A.")
+
+
+def show_error(message):
+    print("Ask AI OS — " + message, file=sys.stderr)
+    try:
+        gtk = desktop()
+    except (OSError, RuntimeError):
+        return
+    # GTK_MESSAGE_WARNING, GTK_BUTTONS_CLOSE. Use a fixed format string.
+    dialog = gtk.gtk_message_dialog_new
+    dialog.argtypes = [c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_char_p]
+    dialog.restype = c.c_void_p
+    window = dialog(None, 0, 1, 2, b"Ask AI OS\n\n%s", message.encode("utf-8", "replace"))
+    gtk.gtk_dialog_run(c.c_void_p(window))
+    gtk.gtk_widget_destroy(c.c_void_p(window))
+
+
+def ask(args, handoff):
+    if args == ["--selection"]:
+        url = handoff(text=selection())
+    elif args[:1] == ["--files"] and 1 <= len(args[1:]) <= 4:
+        url = handoff(paths=args[1:])
+    else:
+        raise ValueError("Use aios-ask --selection or aios-ask --files with one to four text files.")
+    # The launcher accepts only a 32-hex ID. Never put the selection on argv.
+    opener = "/usr/local/bin/aios-open"
+    os.execl(opener, opener, "handoff", url.removeprefix("http://127.0.0.1:8765/#handoff/"))
+
+
+if __name__ == "__main__":
+    try:
+        ask(sys.argv[1:], runpy.run_path("/usr/share/ai-os/ask.py")["handoff"])
+    except (ValueError, RuntimeError) as error:
+        show_error(str(error))
+        sys.exit(1)
+    except OSError:
+        show_error("Could not open the selection. Check the desktop installation and try again.")
+        sys.exit(1)

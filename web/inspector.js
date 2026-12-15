@@ -237,7 +237,7 @@ function fileHistory(events) {
   return '<div class="inspector-list">' + rows.join('') + '</div>';
 }
 
-async function inspect(id) {
+async function inspect(id, line = 0) {
   modal('File details', '<p id="file-loading">Loading file…</p>');
   const pending = $('file-loading');
   const dialog = $('modal');
@@ -254,10 +254,14 @@ async function inspect(id) {
     file.name,
     `<p>${fmt(file.size)} · Imported ${e(new Date(file.created * 1000).toLocaleString())}</p>
     <div class="buttons inspector-actions">${btn('usefile', id, 'Use in chat', 'primary') +
+      btn('file-actions', id, icon('magic') + 'Quick actions', 'border') +
+      btn('download-file', id, icon('download'), 'icon', 'Download file') +
       btn('delete-file', id, icon('trash') + 'Delete copy', 'delete')}</div>
     <details class="inspector-preview" open><summary>File contents</summary>
-    <pre>${e(file.content) || 'This file is empty.'}</pre></details>
+    <pre>${line ? linePreview(file.content, line) : e(file.content) || 'This file is empty.'}</pre></details>
     ${section('Access history')}${fileHistory(events)}`,
   );
   dialog.scrollTop = 0;
+  dialog.querySelector('#hit-line')?.scrollIntoView({ block: 'center' });
+  dialog.querySelector('[data-act="download-file"]').onclick = () => downloadText(file.name, file.content);
 }

@@ -113,7 +113,7 @@ const quickViews = [
 const platformKey = /mac|iphone|ipad/i.test(navigator.platform) ? '⌘' : 'Ctrl';
 function quickSearch() {
   toggleHistory(false);
-  modal('Search workspace', `<label class="find-box">${icon('search')}<input id="query" type="search" autocomplete="off" aria-label="Search workspace" placeholder="Search chats, files, models or actions…"></label>
+  modal('Search workspace', `<label class="find-box">${icon('search')}<input id="query" type="search" autocomplete="off" aria-label="Search workspace" maxlength="160" placeholder="Search messages, files, models or actions…"></label>
     <div id="results" class="scroll"></div>
     <small class="key-help">↑ ↓ to move · Enter to open · Esc to close</small>`);
   quickResults('');
@@ -121,7 +121,9 @@ function quickSearch() {
 }
 function quickResults(query) {
   const groups = [
-    ['Actions', [['new','','New chat','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness'],
+    ['Actions', [['new','','New chat','plus'],
+      ['quick-actions','','Quick actions','magic','summarize explain rewrite next steps notes code debug'],
+      ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness'],
       ['monitor','','Device Monitor','gauge','speed tokens tps thermal temperature memory ram performance display']]],
     ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph])],
     ['Chats', conversations().map(({id,title,pinned}) => ['chat',id,title,pinned ? 'pin':'chat'])],
@@ -135,7 +137,9 @@ function quickResults(query) {
     return `<h3>${group}</h3>` + results.slice(0,query ? 20 : 5).map(([a,id,label,glyph]) =>
       btn(a,id,icon(glyph) + `<span class="cut">${e(label)}</span>` + icon('enter'),'quick-result')).join('');
   });
-  $('results').innerHTML = found.join('') || '<p>No results. Try a chat title, file name or action.</p>';
+  const links = found.join('');
+  $('results').innerHTML = links + '<div id="content-hits" aria-live="polite"></div>';
+  findContent(query.trim(), !!links);
   $('results').scrollTop = 0;
   $('results').querySelector('button')?.classList.add('current');
 }
@@ -173,6 +177,7 @@ function showModels() {
 function promptHint() {
   if (model === 'search') return 'What should I find in your files?';
   return ({
+    brief: 'What should the brief focus on?',
     research: 'Ask about the sources you attach…',
     compare: 'What should I compare across these files?',
     editor: attached.length ? 'How should I revise your draft?' : 'Paste a draft to improve…',
@@ -214,10 +219,12 @@ function updateComposer() {
     html = btn('harnesses','',icon('harness') + 'Change harness','chip');
   } else if (noModel || model === 'search') {
     html = '<small>File search finds matching text on this device.</small>';
+  } else if (harness === 'direct' && (attached.length || $('prompt').value.trim())) {
+    html = contextActions();
   } else if (!chat && harness === 'direct') {
     html = btn('start-harness','research',icon('search')+'Research files','chip') +
       btn('start-harness','compare',icon('compare')+'Compare files','chip') +
-      btn('start-harness','editor',icon('edit')+'Edit text','chip');
+      btn('quick-actions','',icon('magic')+'Quick actions','chip');
   } else {
     html = '<small>Enter to send · Shift + Enter for a new line</small>';
   }
@@ -245,7 +252,7 @@ function transcript() {
         : pending
           ? '<div class="waiting" id="response-${e(turn.id)}"><span class="dot"></span> ' + (turn.status === 'stopping' ? 'Stopping…' : 'Working…') + '</div>'
           : `<p>${e(turn.status === 'interrupted' ? 'Interrupted at restart.' : turn.reason)}</p>`;
-    return `<article class="turn"><div class="user">${e(turn.question)}</div>
+    return `<article class="turn" id="turn-${e(turn.id)}"><div class="user">${e(turn.question)}</div>
       ${files ? '<div class="buttons sources">' + files + '</div>' : ''}
       <div class="by"><img width="22" height="22" src="/icon.svg" alt="">${e(display(turn.model))}
         ${mode && !['offline','search'].includes(turn.model) ? '<small>· ' + e(mode.name) + '</small>' : ''}
@@ -253,6 +260,8 @@ function transcript() {
       ${content}
       <div class="buttons reply-actions">
         ${turn.answer && !pending ? btn('copy',turn.id,icon('copy')+'Copy','fine') : ''}
+        ${turn.answer && !pending && files ? btn('check-sources',turn.id,icon('compare')+'Check sources','fine') : ''}
+        ${turn.answer && !pending ? btn('save-answer',turn.id,icon('save')+'Save as file','fine') : ''}
         ${!pending ? btn('reuse',turn.id,icon('edit')+'Edit prompt','fine') : ''}
         ${btn('trace', turn.id, icon('pulse')+'View activity','fine')}
       </div></article>`;
@@ -294,6 +303,7 @@ function initWorkspace() {
   restoreDraft(chat);
   window.addEventListener('hashchange', () => {
     if (locked) return writeLocation(true);
+    if (selectionId()) return receiveSelection();
     const [next, target] = locationView();
     go(next, target, true).catch(fail);
   });
@@ -307,7 +317,7 @@ function initWorkspace() {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k' && state) {
       ev.preventDefault();
       if ($('query')) $('query').select();
-      else quickSearch();
+      else if (!$('modal').open && !locked) quickSearch();
     }
   });
   document.addEventListener('submit', (ev) => {

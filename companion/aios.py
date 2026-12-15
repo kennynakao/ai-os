@@ -2,8 +2,6 @@
 """AI OS laptop companion. No dependencies outside Python and OpenSSH."""
 
 import argparse
-import http.client
-import json
 import os
 from pathlib import Path
 import re
@@ -17,10 +15,14 @@ import time
 import venv
 import webbrowser
 
+if __package__:
+    from .ask import LOOPBACK, MAX_CHARS, handoff, health
+else:
+    from ask import LOOPBACK, MAX_CHARS, handoff, health
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_PORT = 8765
 TUNNEL_PORT = 8766
-LOOPBACK = "127.0.0.1"
 
 
 def port(value):
@@ -74,22 +76,6 @@ def environment():
     return python
 
 
-def health(number):
-    """Only recognize our loopback service. Never follow redirects or use a proxy."""
-    connection = http.client.HTTPConnection(LOOPBACK, number, timeout=0.6)
-    try:
-        connection.request("GET", "/api/health")
-        response = connection.getresponse()
-        if response.status == 200:
-            body = json.loads(response.read(4096))
-            return isinstance(body, dict) and body.get("app") == "ai-os"
-    except (OSError, http.client.HTTPException, ValueError):
-        pass
-    finally:
-        connection.close()
-    return False
-
-
 def require_free(number):
     with socket.socket() as check:
         # Match the HTTP server's bind behavior after a quick stop and restart.
@@ -102,6 +88,42 @@ def require_free(number):
             raise RuntimeError(
                 f"Cannot open {LOOPBACK}:{number}. Choose a different --port."
             ) from exc
+
+
+def start_for_finder(number):
+    """Keep the new service visible and stoppable in its own Terminal window."""
+    if sys.platform != "darwin" or number != LOCAL_PORT:
+        raise RuntimeError("Start AI OS before using this shortcut.")
+    require_free(number)
+    subprocess.run(["/usr/bin/open", "-a", "Terminal",
+                    str(ROOT / "companion" / "Start Service.command")], check=True)
+    deadline = time.monotonic() + 75
+    while not health(number):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("AI OS did not start. Check the launcher in Terminal.")
+        time.sleep(0.25)
+
+
+def ask(args):
+    text = ""
+    if args.stdin:
+        try:
+            # Allow four bytes per character and a UTF-8 BOM, then detect overflow.
+            text = sys.stdin.buffer.read(4 * MAX_CHARS + 4).decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise RuntimeError("Provide up to 6,000 characters of UTF-8 text.") from None
+    try:
+        url = handoff(args.files, text, args.port,
+                      start_service=start_for_finder if args.finder else None)
+    except ValueError as error:
+        raise RuntimeError(str(error)) from None
+    if args.no_browser:
+        print(url)
+    elif sys.platform == "darwin":
+        subprocess.run(["/usr/bin/open", url], check=True)
+    elif not webbrowser.open_new_tab(url):
+        print("Open this one-time draft in a browser:", url)
+    return 0
 
 
 def open_workspace(number, browser, *, monitor=False):
@@ -246,10 +268,14 @@ def main(argv=None):
     local = sub.add_parser("start", help="Start the laptop workspace (default)")
     local.add_argument("--monitor", action="store_true", help="Open Device Monitor beside chat")
     local.add_argument("--chrome", action="store_true", help="Use a Mac Chrome app window when available")
+    draft = sub.add_parser("ask", help="Review selected text or files in AI OS before sending")
+    draft.add_argument("files", nargs="*", help="Up to four UTF-8 text files")
+    draft.add_argument("--stdin", action="store_true", help="Read selected text from standard input")
+    draft.add_argument("--finder", action="store_true", help=argparse.SUPPRESS)
     remote = sub.add_parser("connect", help="Open a Raspberry Pi workspace over SSH")
     remote.add_argument("host", type=destination, help="user@hostname or SSH alias")
     remote.add_argument("--remote-port", type=port, default=LOCAL_PORT, help="Pi service port")
-    for cmd, default in ((local, LOCAL_PORT), (remote, TUNNEL_PORT)):
+    for cmd, default in ((local, LOCAL_PORT), (remote, TUNNEL_PORT), (draft, LOCAL_PORT)):
         cmd.add_argument(
             "--port", type=port, default=default, help=f"Laptop port (default {default})"
         )
@@ -259,6 +285,8 @@ def main(argv=None):
     console = sub.add_parser("shell", help="Open a terminal inside the Python environment")
     console.add_argument("--pi", type=destination, help="Open the Pi's environment over SSH")
     args = parser.parse_args(argv)
+    if args.action == "ask":
+        return ask(args)
     if args.action == "shell":
         return shell(args.pi)
     if args.action == "connect":

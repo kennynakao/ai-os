@@ -4,6 +4,8 @@
 import hashlib
 from pathlib import Path
 import shutil
+import sys
+from tempfile import NamedTemporaryFile
 from xml.etree import ElementTree as ET
 
 
@@ -19,14 +21,69 @@ BINDINGS = {
     "<Super>e": "thunar",
     "<Primary><Alt>t": "xfce4-terminal",
 }
+ASK = "/usr/local/bin/aios-ask"
+ASK_KEY = "<Primary><Alt>a"
+
+
+def save(root, target):
+    with NamedTemporaryFile(dir=target.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            ET.ElementTree(root).write(out, encoding="utf-8", xml_declaration=True)
+            out.flush()
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def file_action(config, system):
+    """Append to the user's action list or inherit the distro's defaults."""
+    target = config / "Thunar/uca.xml"
+    if target.is_symlink() or target.parent.is_symlink():
+        return
+    source = target if target.exists() else system / "etc/xdg/Thunar/uca.xml"
+    actions = ET.Element("actions")
+    if source.is_file():
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True))
+        actions = ET.parse(source, parser=parser).getroot()
+    if actions.tag != "actions" or any(
+        row.findtext("name") == "Ask AI OS" or row.findtext("unique-id") == "aios-ask"
+        for row in actions.findall("action")
+    ):
+        return
+    entry = ET.SubElement(actions, "action")
+    for key, value in (
+        ("icon", "/usr/share/ai-os/icons/mark.svg"),
+        ("name", "Ask AI OS"),
+        ("unique-id", "aios-ask"),
+        ("command", ASK + " --files %F"),
+        ("description", "Review the selected files in a new AI OS draft"),
+        ("range", "1-4"),
+        ("patterns", "*.txt;*.md;*.markdown;*.csv;*.tsv;*.json;*.jsonl;*.log;*.yaml;*.yml;"
+                     "*.toml;*.ini;*.xml;*.html;*.css;*.py;*.js;*.ts;*.jsx;*.tsx;*.sh;*.c;*.h;"
+                     "*.cpp;*.rs;*.go;*.java;*.swift;*.sql;*.rst;*.tex;README;LICENSE;Makefile"),
+    ):
+        ET.SubElement(entry, key).text = value
+    ET.SubElement(entry, "text-files")
+    ET.SubElement(entry, "other-files")  # Thunar groups JSON under Other.
+    target.parent.mkdir(exist_ok=True)
+    save(actions, target)
 
 
 def install(profile, system=Path("/")):
-    marker = profile / ".aios-launchers-v1"
-    if marker.exists() or not (profile / ".aios-installed").exists():
+    marker = profile / ".aios-launchers-v2"
+    if (marker.exists() or marker.is_symlink() or not (profile / ".aios-installed").exists()
+            or profile.is_symlink() or profile.parent.is_symlink()):
         return
+    try:
+        file_action(profile.parent, system)
+    except (ET.ParseError, OSError):
+        print("AI OS left the existing Thunar settings unchanged.", file=sys.stderr)
+
+    # Upgrades must not reinstate removed shortcuts or pinned applications.
+    upgrade = (profile / ".aios-launchers-v1").exists()
     share = system / "usr/share"
-    for number, expected in ORIGINAL.items():
+    for number, expected in (() if upgrade else ORIGINAL.items()):
         pinned = profile / f"panel/launcher-{number}/{number}.desktop"
         if pinned.is_file() and not pinned.is_symlink():
             if hashlib.sha256(pinned.read_bytes()).hexdigest() == expected:
@@ -36,7 +93,7 @@ def install(profile, system=Path("/")):
 
     relative = "xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
     target = profile / relative
-    if target.is_symlink():
+    if target.is_symlink() or target.parent.is_symlink() or target.parent.parent.is_symlink():
         return
     stock = ET.parse(system / "etc/xdg/xfce4" / relative).getroot()
     channel = (ET.parse(target).getroot() if target.exists()
@@ -55,7 +112,9 @@ def install(profile, system=Path("/")):
     if wm is None:
         wm = stock.find("property[@name='xfwm4']/property[@name='default']")
     reserved = {entry.get("name") for entry in wm} if wm is not None else set()
-    for key, command in BINDINGS.items():
+    bindings = {} if upgrade else BINDINGS.copy()
+    bindings[ASK_KEY] = ASK + " --selection"
+    for key, command in bindings.items():
         if key in reserved:
             continue
         binding = custom.find(f"property[@name='{key}']")
@@ -66,10 +125,7 @@ def install(profile, system=Path("/")):
             binding.set("value", command)
 
     ET.indent(channel)
-    temp = target.with_suffix(".aios.tmp")
-    with temp.open("xb") as out:
-        ET.ElementTree(channel).write(out, encoding="utf-8", xml_declaration=True)
-    temp.replace(target)
+    save(channel, target)
     marker.touch()
 
 

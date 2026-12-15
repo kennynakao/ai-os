@@ -415,6 +415,8 @@ class Engine:
                     for job, work in list(self.active.items()):
                         if work["model"] in CLOUD:
                             self.control(job, "stop")
+            elif action == "upload-many":
+                return {"ids": self.store.upload_many(body.get("items"))}
             elif action == "upload":
                 return {"id": self.store.upload(body.get("name"), body.get("content"))}
             elif action == "chat":

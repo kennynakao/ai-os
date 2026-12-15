@@ -1,6 +1,10 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const icons = {
+  magic: 'm4 19 11-11 3 3L7 22zM12 11l3 3M6 2v6M3 5h6M19 2v4M17 4h4M19 15v6M16 18h6',
+  list: 'M9 6h12M9 12h12M9 18h12M3 5l1 1 2-2M3 11l1 1 2-2M3 17l1 1 2-2',
+  code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+  save: 'M6 3h12v18l-6-4-6 4z',
   pin: 'M15 3l6 6-3 1-4 5v4l-9-9h4l5-4zM9 15l-6 6',
   copy: 'M9 9h12v12H9zM15 6V3H3v12h3',
   more: 'M4 12h.1m7.9 0h.1m7.9 0h.1',
@@ -277,7 +281,7 @@ function harnessCards() {
             (required(h) === 1 ? '' : 's')
           : 'Ready';
       const type =
-        { direct: 'chat', research: 'search', compare: 'compare', editor: 'edit' }[h.id] || 'harness';
+        { direct: 'chat', brief: 'file', research: 'search', compare: 'compare', editor: 'edit' }[h.id] || 'harness';
       return `<button type="button" class="harness-card" data-act="use-harness" data-id="${e(h.id)}" aria-pressed="${selected}" ${incompatible ? 'disabled' : ''}>
     <span class="harness-icon">${icon(type)}</span>
     <span class="harness-body">
@@ -541,7 +545,7 @@ function review(id) {
 }
 async function upload(list, use) {
   if (!list.length || importing) return;
-  if (use && list.length + attached.length > 4) throw Error('Attach up to four files.');
+  if (list.length + (use ? attached.length : 0) > 4) throw Error('Attach up to four files.');
   const target = chat;
   importing = true;
   if (view === 'chat') updateComposer();
@@ -558,12 +562,10 @@ async function upload(list, use) {
       if (!content.trim() || content.includes('\\0')) throw Error('Pick a non-empty text file.');
       items.push({ name: file.name, content });
     }
-    for (const item of items) {
-      const result = await api('upload', item);
-      if (use && chat === target) {
-        attached.push(result.id);
-        saveDraft();
-      }
+    const result = await api('upload-many', {items});
+    if (use && chat === target) {
+      attached.push(...result.ids);
+      saveDraft();
     }
     if (use && chat !== target) toast('Files imported. Attach them from the data map.');
     await refresh();
@@ -598,6 +600,11 @@ async function action(a, id) {
   if (!state) return toast('Waiting for the workspace to connect.');
   if (locked) return;
   if (a === 'quick') return quickSearch();
+  if (a === 'quick-actions') return draftActions(id);
+  if (a === 'file-actions') return fileActions(id);
+  if (a === 'check-sources') return checkSources(id);
+  if (a === 'save-answer') return saveAnswer(id);
+  if (a === 'match') return openMatch(id);
   if (a === 'models') return showModels();
   if (a === 'manage-chat') return manageChat(id);
   if (a === 'pin-chat') {
@@ -824,5 +831,5 @@ document.addEventListener('visibilitychange', () => {
 });
 document.addEventListener('DOMContentLoaded', () => {
   initWorkspace();
-  tick();
+  tick().then(receiveSelection);
 });

@@ -1,8 +1,18 @@
 # AI OS
 
-AI OS is a Linux desktop preview with local AI chat, an installed-model picker, four built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
+AI OS is a Linux desktop preview with local AI chat, an installed-model picker, five built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
 
 **[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
+
+## Ask AI OS from the desktop
+
+On the [Linux Xfce desktop](docs/desktop-actions.md), highlight a paragraph and press **Ctrl+Alt+A**. In Files, right-click one to four text documents and choose **Ask AI OS**. On a [Mac](docs/mac-actions.md), drop files onto the rebuilt **AI OS.app**, or choose **Ask AI OS about copied text** from its menu. The Mac and Linux workspaces are independent. These features are in the 0.7 source build.
+
+The review window suggests actions based on the file types and selection. Try **Next steps** on meeting notes, **Compare** on two drafts or **Debug** on a log. Review the instructions and create a draft. **Import & draft** saves file copies together in Data map. Normal model routing starts when you press **Send**. Nothing runs in the background to collect selections. Unopened selections expire after two minutes.
+
+The same **Quick actions** are available from Chat, workspace search and saved file details. The **Brief** harness samples long documents across their full length. Check **View activity** for included and omitted character counts. **Check sources** puts an answer beside its saved files. Switch sources and search for a phrase or type a line number such as **L12**. Small models can add unsupported details or cite incorrect lines.
+
+Choose **Save as file** below an answer to edit a copy. Download it as Markdown or plain text, or save it in Data map to use in another chat. Copies in Data map remain after the original chat is deleted.
 
 ## Device Monitor
 
@@ -35,7 +45,7 @@ On another laptop run `python3 companion/aios.py start`. You can use file search
 
 ## Find things quickly
 
-Press **Command+K** on macOS or **Control+K** on Linux to search pages, chats, files, installed models and harness skills. The history drawer groups chats by date. Use the three dots beside a title to rename, pin or delete it. Drafts stay in the current tab across page changes and reloads, including the selected model, harness and file references. Closing the tab ends the session subject to browser recovery settings.
+Press **Command+K** on macOS or **Control+K** on Linux to search pages, chats, files, installed models and harness skills. Type at least two characters to search inside saved questions, replies and imported text. Results include the matched passage and open at the relevant turn or file line. This local search checks literal words without a model. It creates no persistent index and can take longer with large archives. The history drawer groups chats by date. Use the three dots beside a title to rename, pin or delete it. Drafts stay in the current tab across page changes and reloads, including the selected model, harness and file references. Closing the tab ends the session subject to browser recovery settings.
 
 Open **Settings → Local performance** to see the inference host's available memory estimate, thermal pressure and next local request limits. Choose **Economy** to reduce work or **Prefer experts** to prioritize an installed native mixture-of-experts model when using Auto. The 834 MB Granite 3.1 MoE Q4_K_M is in the library. Each device downloads models separately unless it uses the Mac relay. The [efficiency guide](docs/efficiency.md) covers model sizing, heat management and a reproducible benchmark.
 

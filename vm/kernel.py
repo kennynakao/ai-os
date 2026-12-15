@@ -96,7 +96,10 @@ def entry(dest, name, mode, n, src=None):
 
 
 def build(bootstrap, output_dir=None):
-    sections = {"aios-init": ROOT / "vm/init.sh"}
+    sections = {
+        "aios-init": ROOT / "vm/init.sh",
+        "aios/usr/share/ai-os/ask.py": ROOT / "companion/ask.py",
+    }
     sections.update(
         {
             "aios/" + str(src.relative_to(ROOT / "vm/guest")): src

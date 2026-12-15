@@ -28,11 +28,13 @@ class DriveRuntimeTests(unittest.TestCase):
         exe = qemu / "bin/qemu-system-aarch64"
         remote = self.root / ".runtime/remote"
         for folder in (vm / "boot", exe.parent, remote, qemu / "share", qemu / "lib",
-                       self.root / "system", self.root / "web", self.root / "vm/guest"):
+                       self.root / "system", self.root / "web", self.root / "vm/guest",
+                       self.root / "companion"):
             folder.mkdir(parents=True)
         for file in (exe, exe.with_name("qemu-img"), remote / "novnc.js",
                      self.root / "web/Manrope.ttf", self.root / "web/Manrope-OFL.txt",
-                     self.root / "vm/init.sh", *(vm / "boot" / name for name in run.BOOT_FILES)):
+                     self.root / "companion/ask.py", self.root / "vm/init.sh",
+                     *(vm / "boot" / name for name in run.BOOT_FILES)):
             file.touch()
         for module in (kernel, run):
             stack.enter_context(patch.multiple(module, VM=vm, ROOT=self.root))

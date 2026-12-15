@@ -1,0 +1,104 @@
+"""Local literal search over one read-only snapshot of the saved workspace.
+
+The workspace consists of short turns and bounded text files. Stream newest
+rows first, keeping only enough excerpts to fill each rank. No second copy
+or token index survives a query, even on SQLite builds without FTS5.
+"""
+
+LIMIT = 12
+WIDTH = 180
+
+
+def _match(text, phrase, terms):
+    folded = text.casefold()
+    start = folded.find(phrase)
+    rank = 2
+    if start < 0:
+        if len(terms) == 1:
+            return None
+        first, last = len(folded), 0
+        for term in terms:
+            pos = folded.find(term)
+            if pos < 0:
+                return None
+            first, last = min(first, pos), max(last, pos + len(term))
+        start, rank = first, int(last - first <= WIDTH - 48)
+    # Some Unicode folds expand into several characters, e.g. ß into ss.
+    if len(folded) != len(text):
+        offset = 0
+        for index, char in enumerate(text):
+            offset += len(char.casefold())
+            if offset > start:
+                start = index
+                break
+    return rank, start
+
+
+def _snippet(text, start, length):
+    # Keep a long hit visible even in a file with no line breaks.
+    lead = min(44, max(0, WIDTH - length - 2))
+    left = max(0, start - lead)
+    right = left + WIDTH - 2
+    fragment = " ".join(text[left:right].split())
+    return ("…" if left else "") + fragment + ("…" if right < len(text) else "")
+
+
+def _candidates(rows, fields, phrase, terms):
+    buckets = [[], [], []]
+    for row in rows:
+        best = None
+        for field in fields:
+            hit = _match(row[field] or "", phrase, terms)
+            if hit and (not best or hit[0] > best[0]):
+                best = (*hit, field)
+                if hit[0] == 2:
+                    break
+        if not best:
+            continue
+        rank, start, field = best
+        if len(buckets[rank]) == LIMIT:
+            continue
+        text = row[field]
+        result = dict(kind=row["kind"], id=row["id"], job=row["job"], field=field,
+                      snippet=_snippet(text, start, len(phrase)))
+        if field == "file":
+            result["title"] = row["name"]
+            result["line"] = (1 + text.count("\n", 0, start) + text.count("\r", 0, start)
+                              - text.count("\r\n", 0, start))
+        buckets[rank].append((rank, row["created"], result))
+        if len(buckets[2]) == LIMIT:
+            break
+    return buckets[2] + buckets[1] + buckets[0]
+
+
+def find_matches(db, query):
+    if not isinstance(query, str) or len(query) > 160 or "\x00" in query:
+        raise ValueError("Search with up to 160 characters of plain text.")
+    query = query.strip()
+    if len(query) < 2:
+        return []
+    phrase = query.casefold()
+    terms = sorted(set(phrase.split()), key=len, reverse=True)
+    files = _candidates(db.execute("""
+        SELECT 'file' AS kind, id, '' AS job, name, content AS file, created
+        FROM files ORDER BY rowid DESC
+    """), ("file",), phrase, terms)
+    chats = _candidates(db.execute("""
+        SELECT 'chat' AS kind, chat AS id, id AS job, question, answer, created
+        FROM jobs WHERE kind='chat' ORDER BY rowid DESC
+    """), ("question", "answer"), phrase, terms)
+    # Reserve half the palette for each source when possible. An empty or
+    # short category frees the remaining slots for the other.
+    half = LIMIT // 2
+    chosen = files[:max(half, LIMIT - len(chats))] + chats[:max(half, LIMIT - len(files))]
+    chosen.sort(key=lambda item: item[:2], reverse=True)
+    matches = []
+    for _, _, result in chosen:
+        if result["kind"] == "chat":
+            result["title"] = db.execute("""
+                SELECT coalesce(nullif(p.title, ''), substr(j.question,1,100))
+                FROM jobs j LEFT JOIN chat_prefs p ON p.chat=j.chat
+                WHERE j.chat=? AND j.kind='chat' ORDER BY j.created,j.rowid LIMIT 1
+            """, (result["id"],)).fetchone()[0]
+        matches.append(result)
+    return matches

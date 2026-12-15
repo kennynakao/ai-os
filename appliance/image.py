@@ -101,9 +101,13 @@ def stage(folder, *, image=False, cache=None):
         "system/__main__.py",
         "web/index.html",
         "system/compute.py",
+        "system/handoff.py",
+        "system/search.py",
         "system/relay.py",
         "system/sensors.py",
         "web/workspace.js",
+        "web/actions.js",
+        "web/actions.css",
         "web/inspector.js",
         "web/inspector.css",
         "web/app.js",
@@ -114,6 +118,7 @@ def stage(folder, *, image=False, cache=None):
             raise ValueError(f"Missing {required}")
     for asset in ("Manrope.ttf", "Manrope-OFL.txt"):
         entries[Path("usr/share/fonts/truetype/ai-os") / asset] = ROOT / "web" / asset
+    entries[Path("usr/share/ai-os/ask.py")] = ROOT / "companion/ask.py"
     for name in ["ai-os.service", "ai-os-venv.service"]:
         entries[UNITS / name] = ROOT / "appliance" / name
     overlay = ROOT / "desktop/overlay"

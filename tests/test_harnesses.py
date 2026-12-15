@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from system import providers
 from system.engine import Engine
+from system.harnesses import prepare
 from system.router import LOCAL_LIMIT
 
 
@@ -38,10 +39,11 @@ class HarnessTests(unittest.TestCase):
     def test_catalog_and_requirements(self):
         self.assertEqual(
             [(h["id"], h["min_files"]) for h in self.engine.state()["harnesses"]],
-            [("direct", 0), ("research", 1), ("compare", 2), ("editor", 0)],
+            [("direct", 0), ("research", 1), ("compare", 2), ("editor", 0), ("brief", 1)],
         )
         for mode, ids in [
             ("research", []),
+            ("brief", []),
             ("compare", [self.a, self.a]),
             ("invalid", []),
             ([], []),
@@ -75,6 +77,53 @@ class HarnessTests(unittest.TestCase):
         self.assertIn("Compare", [e["label"] for e in events if e["action"] == "harness"])
         self.assertEqual(len([e for e in events if e["action"] == "skill"]), 3)
 
+    def test_brief_labels_lines_reports_gaps_and_keeps_source_text_out_of_activity(self):
+        short = self.engine.store.upload("todo.md", "Plan\r\n\r\nBuy milk.\n")
+        job = self.request("brief", [self.a, short])
+        self.chat.assert_called_once()
+        message = self.chat.call_args.args[1][0]["content"]
+        self.assertLessEqual(len(message), LOCAL_LIMIT)
+        self.assertIn("L1  Preface", message)
+        self.assertIn("L1902  filler", message)
+        self.assertIn("todo.md\nL1  Plan\nL3  Buy milk.", message)
+        self.assertIn("Cite the file and original line", message)
+        turn = self.engine.messages(job["chat"])[0]
+        self.assertEqual(turn["harness"], "brief")
+        self.assertNotIn("Buy milk", str(turn["events"]))
+        notes = [e["label"] for e in turn["events"] if e["action"] == "skill"]
+        self.assertIn("a.md", notes[0])
+        self.assertNotIn("Omitted 0.", notes[0])
+        self.assertIn("Included 13 of 13", notes[1])
+        self.assertIn("Omitted 0.", notes[1])
+
+    def test_brief_balances_four_single_line_files_including_their_ends(self):
+        docs = [
+            dict(name=f"{i}.log", content=f"start{i}" + "あ" * 10000 + f"middle{i}" +
+                 "い" * 10000 + f"end{i}")
+            for i in range(4)
+        ]
+        for remote, limit in ((False, 3000), (True, 32000)):
+            message, notes = prepare("brief", "Priorities?", docs, remote=remote, limit=3000)
+            self.assertLessEqual(len(message), limit)
+            self.assertGreater(len(message), limit * .9)
+            self.assertEqual(len(notes), 4)
+            for i in range(4):
+                for marker in ("start", "middle", "end"):
+                    self.assertIn(f"{marker}{i}", message)
+            self.assertTrue(message.endswith("Priorities?"))
+
+    def test_brief_keeps_prompt_intact_or_fails_before_creating_a_job(self):
+        with self.assertRaisesRegex(ValueError, "Shorten the prompt"):
+            self.engine.store.set_prefs(True, "off", "eco")
+            self.engine.submit(dict(prompt="a" * 2800, harness="brief", files=[self.a]))
+        self.assertEqual(self.engine.state()["jobs"], [])
+        self.chat.assert_not_called()
+        source = [dict(name="tiny", content="ok")]
+        message, _ = prepare("brief", "Focus", source)
+        self.assertEqual(prepare("brief", "Focus", source, limit=len(message))[0], message)
+        with self.assertRaisesRegex(ValueError, "Shorten the prompt"):
+            prepare("brief", "Focus", source, limit=len(message) - 1)
+
     def test_editor(self):
         self.request("editor")
         self.assertIn("summary of the edits", self.chat.call_args.args[1][0]["content"])
@@ -87,7 +136,7 @@ class HarnessTests(unittest.TestCase):
     def test_cloud_preview_is_exact_and_omits_prior_turns(self):
         earlier = self.engine.submit({"prompt": "Private turn"})
         self.engine.store.set_prefs(True, "ask")
-        for mode in ["research", "compare", "editor"]:
+        for mode in ["research", "compare", "editor", "brief"]:
             self.chat.reset_mock()
             job = self.request(mode, [self.a, self.b], model="openai", chat=earlier["chat"])
             self.chat.assert_not_called()

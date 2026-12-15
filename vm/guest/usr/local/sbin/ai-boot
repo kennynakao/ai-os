@@ -74,7 +74,7 @@ fi
 # Avoid starting Python and parsing XML on every login after migration.
 su - ai -c '
     /usr/local/bin/aios-desktop-init &&
-        { [ -e "$HOME/.config/xfce4/.aios-launchers-v1" ] || /usr/local/bin/ai-shortcuts; }
+        { [ -e "$HOME/.config/xfce4/.aios-launchers-v2" ] || /usr/local/bin/ai-shortcuts; }
 '
 if [ ! -x /opt/ai-os/.venv/bin/python ]; then
     python3 -m venv --without-pip /opt/ai-os/.venv

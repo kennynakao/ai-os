@@ -19,6 +19,12 @@ fi
 /usr/bin/codesign --verify --strict "$bundle"
 # Preserve the signed files without importing any staging metadata. Check the
 # installed signature and compare every file with the strictly verified source.
+# Adding a file-open handler changes osacompile's output from applet to droplet.
+# ditto merges directories, so discard just the three superseded build files.
+if [ -f "$bundle/Contents/MacOS/droplet" ] && [ -f 'AI OS.app/Contents/MacOS/applet' ]; then
+  rm -f 'AI OS.app/Contents/MacOS/applet' 'AI OS.app/Contents/Resources/applet.rsrc' \
+    'AI OS.app/Contents/Resources/applet.icns'
+fi
 /usr/bin/ditto --norsrc "$bundle" 'AI OS.app'
 /usr/bin/codesign --verify 'AI OS.app'
 /usr/bin/diff -qr "$bundle" 'AI OS.app'

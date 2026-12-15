@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from . import __version__
 from .engine import Engine, checked
+from .handoff import Handoffs, MAX_WIRE_BYTES
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 STATIC = {
@@ -20,6 +21,8 @@ STATIC = {
     "/app.js": "app.js",
     "/style.css": "style.css",
     "/workspace.js": "workspace.js",
+    "/actions.js": "actions.js",
+    "/actions.css": "actions.css",
     "/inspector.js": "inspector.js",
     "/inspector.css": "inspector.css",
     "/icon.svg": "icon.svg",
@@ -90,11 +93,18 @@ class Handler(BaseHTTPRequestHandler):
                 )
         elif path.startswith("/api/"):
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 1600000 or self.headers.get_content_type() != "application/json":
+            limit = MAX_WIRE_BYTES if path in ("/api/handoff", "/api/upload-many") else 1_600_000
+            if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError("Expected a small JSON request.")
-            body = json.loads(self.rfile.read(size))
+            body = json.loads(self.rfile.read(size).decode("utf-8"))
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object.")
+            if path == "/api/handoff":
+                return self.send({"id": self.server.handoffs.put(body)})
+            if path == "/api/handoff/take":
+                return self.send(self.server.handoffs.take(checked(body.get("id"))))
+            if path == "/api/search":
+                return self.send(app.store.search(body.get("query")))
             return self.send(app.change(path[5:], body))
         return self.send({"error": "Not found."}, 404)
 
@@ -103,7 +113,7 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_request()
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except (UnicodeError, json.JSONDecodeError):
+        except (UnicodeError, json.JSONDecodeError, RecursionError):
             self.send({"error": "Invalid UTF-8 or JSON."}, 400)
         except ValueError as error:
             self.send({"error": str(error)}, 400)
@@ -113,8 +123,18 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+class WorkspaceServer(ThreadingHTTPServer):
+    def __init__(self, port):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.handoffs = Handoffs()
+
+    def service_actions(self):
+        # Drop abandoned selections on the server poll even if no tab opens.
+        self.handoffs.expire()
+
+
 def serve(port, home):
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = WorkspaceServer(port)
     server.engine = Engine(home)
     print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
     try:
