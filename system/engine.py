@@ -485,7 +485,7 @@ class Engine:
             elif model == "search":
                 log("tool", "Ranked passages by word overlap on this device.")
                 answer = "Local search · passages from the selected files\n\n" + "\n\n".join(
-                    f["name"] + "\n" + excerpts(work["prompt"], f["content"], 1150)
+                    f["name"] + "\n" + excerpts(work["prompt"], f["content"], 1150, matches_only=True)
                     for f in work["files"]
                 )
             elif model in CLOUD:
@@ -583,11 +583,13 @@ class Engine:
                     )
                 )
                 log("stop" if stopped else "error", why)
-                self._finish(job, work, "stopped" if stopped else "failed", reason=why)
+                # A visible partial is recoverable, never a completed turn or a hook input.
+                partial = {} if work.get("pull") or not work.get("partial") else {"answer": work["partial"]}
+                self._finish(job, work, "stopped" if stopped else "failed", reason=why, **partial)
         else:
             # Hooks see only answers that are saved. A pending answer is kept
             # for retry but does not trigger automation later.
-            if saved and not work.get("pull"):
+            if saved and not work.get("pull") and not (usage or {}).get("incomplete"):
                 self.workflows.completed(job, answer)
 
     def _consent(self, job, run, digest):

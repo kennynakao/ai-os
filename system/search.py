@@ -79,6 +79,9 @@ def find_matches(db, query):
         return []
     phrase = query.casefold()
     terms = sorted(set(phrase.split()), key=len, reverse=True)
+    if len(terms) == 1 and terms[0] != phrase:
+        # "data data" dedupes to one term. Search for it alone.
+        phrase = terms[0]
     files = _candidates(db.execute("""
         SELECT 'file' AS kind, id, '' AS job, name, content AS file, created
         FROM files ORDER BY rowid DESC

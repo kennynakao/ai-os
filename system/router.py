@@ -55,8 +55,12 @@ def decide(preference, inventory, prefs, size, has_file):
     )
 
 
-def excerpts(question, content, budget):
-    """Rank paragraphs by query term overlap and include the original line numbers."""
+def excerpts(question, content, budget, matches_only=False):
+    """Rank paragraphs by query term overlap and include the original line numbers.
+
+    Model context keeps unrelated lines as padding. File search passes
+    matches_only so a result never presents an unrelated line as a hit.
+    """
 
     def words(s):
         return set(re.findall(r"[^\W_]{2,}", s.lower()))
@@ -81,6 +85,10 @@ def excerpts(question, content, budget):
         if line[j : j + 450].strip()
     ]
     parts.sort(key=lambda item: -len(words(item[1]) & query))
+    if matches_only:
+        parts = [item for item in parts if words(item[1]) & query]
+        if not parts:
+            return "No matching lines."
     lines, used = [], 0
     for n, line in parts:
         entry = "L%d  %s" % (n, line.strip())

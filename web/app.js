@@ -676,7 +676,7 @@ async function upload(list, use) {
       } catch {
         throw Error(file.name + ' could not be read as UTF-8 text.');
       }
-      if (!content.trim() || content.includes('\\0')) throw Error('Pick a non-empty text file.');
+      if (!content.trim() || content.includes('\0')) throw Error('Pick a non-empty text file.');
       items.push({ name: file.name, content });
     }
     const result = await api('upload-many', {items});

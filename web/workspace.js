@@ -316,9 +316,11 @@ function transcript() {
     const content = turn.status === 'approval'
       ? `<div class="notice">${e(turn.reason)}<div class="buttons">${btn('review', turn.id, 'Review request', 'primary')}${btn('stop', turn.id, 'Decline', 'border')}</div></div>`
       : turn.answer
-        ? `<div class="answer" id="response-${e(turn.id)}">${e(turn.answer)}</div>`
+        ? `<div class="answer" id="response-${e(turn.id)}">${e(turn.answer)}</div>` +
+          (['stopped', 'failed'].includes(turn.status)
+            ? `<p class="notice">Incomplete response. ${e(turn.reason || '')}</p>` : '')
         : pending
-          ? '<div class="waiting" id="response-${e(turn.id)}"><span class="dot"></span> ' + (turn.status === 'stopping' ? 'Stopping…' : 'Working…') + '</div>'
+          ? `<div class="waiting" id="response-${e(turn.id)}"><span class="dot"></span> ` + (turn.status === 'stopping' ? 'Stopping…' : 'Working…') + '</div>'
           : `<p>${e(turn.status === 'interrupted' ? 'Interrupted at restart.' : turn.reason)}</p>`;
     return `<article class="turn" id="turn-${e(turn.id)}"><div class="user">${e(turn.question)}</div>
       ${files ? '<div class="buttons sources">' + files + '</div>' : ''}

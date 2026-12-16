@@ -243,7 +243,7 @@ class WorkspaceTests(unittest.TestCase):
         finally:
             release.set()
         self.wait(ref, "stopped")
-        self.assertEqual(self.request("messages/" + ref["chat"])[0]["answer"], "")
+        self.assertEqual(self.request("messages/" + ref["chat"])[0]["answer"], "partial")
         self.assertEqual(self.engine.store.history(ref["chat"]), [])
 
     def test_local_follow_up_keeps_history_without_reopening_old_files(self):
