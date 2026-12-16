@@ -173,7 +173,7 @@ class Workflows:
             return dict(items=deepcopy(list(self.rules.values())), templates=templates(), runs=runs,
                         desktop=desktop_actions.available(), folder=str(self.folder), warning=self.warning)
 
-    def _infer(self, requested, instruction, text, stop, *, drafting=False):
+    def _infer(self, requested, instruction, text, stop, *, drafting=False, schema=None):
         inventory = self.engine.inventory()
         models = {m["name"] for m in inventory["models"]}
         if not models or (requested != "auto" and requested not in models):
@@ -189,8 +189,8 @@ class Workflows:
             model = _model(governor.admit(plan, requested, requested))
             if model not in models:
                 raise ValueError("Choose an installed local model.")
-            if drafting:
-                plan = dict(plan, workflow_schema=DRAFT_SCHEMA)
+            if schema or drafting:
+                plan = dict(plan, workflow_schema=schema or DRAFT_SCHEMA)
             token = uid()
             self.engine.active[token] = dict(plan=plan, model=model, stop=stop, chat=None,
                                              stream=True, workflow=True, partial="", progress=None,

@@ -367,7 +367,7 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage
             # Other Qwen releases may require thinking even in economy mode.
             base, _, tag = model.lower().partition(":")
             if (
-                plan.get("economy") and base == "qwen3"
+                (plan.get("economy") or plan.get("workflow_schema")) and base == "qwen3"
                 and info.get("general.architecture", "qwen3") in ("qwen3", "qwen3moe")
                 and "thinking" not in tag and "instruct" not in tag
             ):
