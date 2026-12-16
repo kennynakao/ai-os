@@ -1,6 +1,7 @@
 """Isolated browser tests. The optional integration test serves a synthetic page over the pipe."""
 import base64
 import os
+import threading
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -59,11 +60,29 @@ class BrowserTests(unittest.TestCase):
         <div style="margin-top:1800px">Footer <a href="/more">Next</a></div>"""
         b = browser.Browser(headless=True)
         self.addCleanup(b.close)
+        # Hold the second document long enough for an early snapshot to
+        # see the old URL. Serve both pages over the pipe, with no network.
+        send = b._send
+        writing = threading.Lock()
+
+        def serialized(method, **params):
+            with writing:
+                return send(method, **params)
+
         def fixture(params):
-            b._send("Fetch.fulfillRequest", requestId=params["requestId"], responseCode=200,
+            if params["request"]["url"].endswith("/more"):
+                delayed = threading.Timer(0.35, respond, args=(params,))
+                delayed.start()
+                self.addCleanup(delayed.join)
+            else:
+                respond(params)
+
+        def respond(params):
+            serialized("Fetch.fulfillRequest", requestId=params["requestId"], responseCode=200,
                     responseHeaders=[{"name":"Content-Type","value":"text/html; charset=utf-8"}],
                     body=base64.b64encode(html.encode()).decode())
-        with patch.object(browser, "_public_domain"), patch.object(b, "_document", fixture):
+        with patch.object(browser, "_public_domain"), patch.object(b, "_document", fixture), \
+                patch.object(b, "_send", side_effect=serialized):
             page = b.call("browser_open", {"url":"https://example.com/demo"})
             self.assertEqual(page["title"], "Private demo")
             self.assertEqual([r["label"] for r in page["controls"]], ["Note", "Show"])

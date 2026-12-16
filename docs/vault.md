@@ -4,6 +4,8 @@ Version 0.9 stores the workspace as one authenticated, encrypted file. The Conte
 
 ## Before upgrading
 
+**Upgrading from 0.9.0 to 0.9.1** adds a table of message receipts to the encrypted workspace. A receipt links one send attempt to its saved conversation so a dropped connection can be checked without sending twice. Once 0.9.1 saves the new table, 0.9.0 cannot open that snapshot. Keep the pre-upgrade workspace, lock file and matching key in a protected backup. To roll back, restore the complete backup separately. Changes made after the backup will only be in the newer workspace.
+
 Stop the old app or shut down the VM. Keep a protected backup. For an existing Linux guest, back up the stopped VM disk. For a direct Mac workspace, back up the closed data directory including any SQLite sidecar files. Earlier backups can still contain plaintext.
 
 Use **Launch-Workspace.command** from the updated build to start Linux with the updated app. Choose your existing trusted installation if prompted. For direct Mac chat, start this build with **Start.command**. A separate checkout starts with its own empty data directory unless you point AIOS_HOME at an existing workspace.

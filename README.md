@@ -4,6 +4,15 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
+## Upgrading to 0.9.1
+
+This source version changes the saved workspace. Stop the old app and [back up the workspace and matching key](docs/vault.md#before-upgrading) before starting it. Refresh any open clients after upgrading. The older app cannot reopen a workspace saved by this version.
+
+- **Chat** keeps drafts separate across conversations. If a send loses its connection, check its status before retrying. A stopped reply stays visible with its status.
+- **Cloud review** shows the proposed message before you approve it. Changing the request invalidates that approval.
+- **Agent** shows file changes before applying them. For a partial read, use a targeted replacement. [Undo and Trash](docs/agent.md) can recover earlier contents.
+- **Workflows** flags edits from another device. Reload the saved version or save your draft as a disabled copy. [Send file to Inbox](docs/workflows.md#send-file-to-inbox) can trigger saved rules from a browser.
+
 ## Local agent and MCP
 
 The current source build adds **Agent** in the workspace. Ask an installed local model to propose a file edit, control a separate browser or interact with the Linux guest desktop. Review the exact action before it runs. Try “Create a file called hello.txt containing exactly Hello there”.

@@ -13,8 +13,9 @@ import unittest
 class ChatClientTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is optional")
     def test_client_rules(self):
-        subprocess.run(["node", "-e", CLIENT], check=True, timeout=20,
-                       cwd=Path(__file__).resolve().parents[1] / "web")
+        result = subprocess.run(["node", "-e", CLIENT], check=True, text=True, stdout=subprocess.PIPE, timeout=20,
+                                cwd=Path(__file__).resolve().parents[1] / "web")
+        self.assertIn("client assertions complete", result.stdout)
 
 
 CLIENT = r"""
@@ -292,6 +293,7 @@ async function syncNow(state, turns) {
   await sync(base({prefs: {cloud: 'off', stream: false}, prefs_revision: 'rev3'}), []);
   await saving;
   assert.match(elements.message.textContent, /another window/);
+  console.log("client assertions complete");
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 """
 

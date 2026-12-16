@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from system import vault
 from system.memory import Memory
 from system.store import Store, uid
 
@@ -53,6 +54,27 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(reopened.search("duplicate")["matches"][0]["title"], title)
         self.assertEqual(reopened.search("button")["matches"][0]["title"], name)
         self.assert_sealed(note, title, prompt, answer, name, body)
+
+    def test_encrypted_workspace_without_receipts_keeps_context_and_history(self):
+        # Version 0.9.0 omitted submissions. Write the old schema using
+        # the same encrypted envelope and reopen it with the current store.
+        from system.store import SCHEMA
+        old = SCHEMA[:SCHEMA.index("CREATE TABLE IF NOT EXISTS submissions")] + \
+              SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS events"):]
+        note, chat, request = "Before the upgrade", uid(), uid()
+        with vault.transaction(self.db, old) as db:
+            db.execute("INSERT INTO workspace_context VALUES(1, ?, 1, 5)", (note,))
+            db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       (uid(), chat, "Old question", "Old reply", "local", "done", "", 1, 1, "chat"))
+        store = Store(self.home)
+        self.assertEqual(Memory(store).background(), note)
+        new = store.new_job(chat, "New question", "local", receipt=(request, "test-digest"))
+        store.update(new, "done", answer="New reply")
+        reopened = Store(self.home)
+        self.assertEqual(reopened.receipt(request), dict(id=new, chat=chat))
+        self.assertEqual([r["content"] for r in reopened.history(chat)],
+                         ["Old question", "Old reply", "New question", "New reply"])
+        self.assert_sealed(note, "Old question", "New reply", request)
 
     def test_migration_recovers_committed_wal_and_preserves_versions(self):
         # Copy a quiescent database before closing the writer so its last commit
