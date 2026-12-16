@@ -46,6 +46,13 @@ class Memory:
 
         try:
             with self.store.connect() as db:
+                # The read and the write share one locked vault transaction.
+                current = self._read(db)
+                if current["text"] == text and current["enabled"] == enabled:
+                    # Already saved, e.g. a retry after a lost acknowledgement.
+                    # Nothing changes, so no newer revision can be overwritten,
+                    # and other open editors are not forced into a false conflict.
+                    return current
                 # Retain the version after erasure. An older device must not be
                 # able to restore the previous note by saving a stale editor.
                 updated = db.execute(
@@ -53,7 +60,8 @@ class Memory:
                        WHERE id=1 AND version=?""", (text, enabled, version)
                 )
                 if not updated.rowcount:
-                    raise ValueError("This note changed elsewhere. Copy your edits and reopen Context.")
+                    raise ValueError("This note changed elsewhere. Your edits are still in the "
+                                     "editor. Choose Check saved version to compare them.")
                 return self._read(db)
         except (OSError, sqlite3.Error):
             # The vault publishes a snapshot only after a complete transaction.
