@@ -10,7 +10,7 @@ log="$runtime/ollama.log"
 version="0.40.22"
 sha="52d17a0e4611b998c30aab437361a93503e0a9d0c9dc89e8f7eec21794aaa042"
 host="127.0.0.1:11434"
-model="qwen2.5:0.5b"
+account_home="$HOME"
 # Keep the local signing identity off a removable volume.
 model_home="$runtime/home"
 if [ -f "$ROOT/PORTABLE.json" ]; then
@@ -43,6 +43,9 @@ install_cli() {
     local archive temp
     archive="$runtime/ollama-$version.tgz"
     if ! [ -f "$archive" ] || [ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" != "$sha" ]; then
+        if [ "${AIOS_OFFLINE:-0}" = 1 ] || [ "${AIOS_METERED:-0}" = 1 ]; then
+            fail 'Runtime download paused for this connection.'
+        fi
         curl -q --fail --location --show-error --proto '=https' --retry 3 --continue-at - \
             "https://github.com/ollama/ollama/releases/download/v$version/ollama-darwin.tgz" -o "$archive"
     fi
@@ -96,15 +99,16 @@ stop_server() {
 }
 
 case "${1:-status}" in
-    setup)
+    setup|runtime)
         if ready; then
             owns_server || \
                 fail 'Another Ollama is already running. Use its model library or stop it before setup.'
         fi
         install_cli
         start_server
-        if ! "$bin" show "$model" >/dev/null 2>&1; then
-            "$bin" pull "$model"
+        if [ "$1" = setup ]; then
+            cd "$ROOT"
+            HOME="$account_home" python3 -E -B -m system.helper_setup
         fi
         ;;
     start) start_server ;;
@@ -115,5 +119,5 @@ case "${1:-status}" in
         curl -q -fsS --noproxy '*' --max-time 5 "http://$host/api/tags"
         printf '\n'
         ;;
-    *) fail 'Usage: ./scripts/local-ollama.sh {setup|start|serve|stop|status}' ;;
+    *) fail 'Usage: ./scripts/local-ollama.sh {setup|runtime|start|serve|stop|status}' ;;
 esac

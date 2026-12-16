@@ -10,7 +10,7 @@ From the repository root, run this once if there is no installed Ollama service.
 ./scripts/local-ollama.sh setup
 ```
 
-The helper installs the [Ollama 0.40.22 command line release](https://github.com/ollama/ollama/releases/tag/v0.40.22) inside this checkout and downloads [Qwen2.5 0.5B](https://ollama.com/library/qwen2.5:0.5b) from the Ollama registry. Allow about 600 MB of network transfer and 1.5 GB of free disk space. The helper verifies the CLI archive against its pinned release SHA-256 and checks its Mac code signature before installation. It requires no administrator privileges.
+The helper installs the [Ollama 0.40.22 command line release](https://github.com/ollama/ollama/releases/tag/v0.40.22) inside this checkout and downloads [Qwen3 0.6B](https://ollama.com/library/qwen3:0.6b) from the Ollama registry. The model alone is about 523 MB. Keep at least 1 GiB available after installing the runtime. See [automatic setup and offline options](helper-setup.md). The helper verifies the CLI archive against its pinned release SHA-256 and checks its Mac code signature before installation. It requires no administrator privileges.
 
 The helper uses the loopback address `127.0.0.1:11434`, disables Ollama cloud models with `OLLAMA_NO_CLOUD=1` and defaults to 4,096 tokens of context. Downloads still contact the model registry. The project keeps its model weights, generated Ollama identity and logs in the ignored `.runtime/` directory. Keep that directory private.
 
@@ -42,7 +42,7 @@ Environment="OLLAMA_CONTEXT_LENGTH=4096"
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl restart ollama
-ollama pull qwen2.5:0.5b
+ollama pull qwen3:0.6b
 ```
 
 ## Quick test
@@ -52,7 +52,7 @@ On the machine running inference, send a short request with no private input.
 ```sh
 curl --noproxy '*' -fsS http://127.0.0.1:11434/api/chat \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen2.5:0.5b","messages":[{"role":"user","content":"What is the capital of Japan?"}],"stream":false}'
+  -d '{"model":"qwen3:0.6b","messages":[{"role":"user","content":"What is the capital of Japan?"}],"stream":false,"think":false}'
 ```
 
 The JSON response should include `message.content`. The starter model is small and can make mistakes, especially with complex instructions or longer documents. Keep important work under review.

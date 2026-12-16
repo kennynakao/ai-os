@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -193,6 +194,53 @@ def supervise(command, number, browser, remote=False, *, monitor=False):
                 child.wait()
 
 
+def _runtime_installer(script, install):
+    # Finder waits up to 75s for a workspace. Bound the separate installer
+    # process group so an interrupted transfer does not leave curl writing.
+    with subprocess.Popen([str(script), "runtime"], cwd=install,
+                          start_new_session=True) as child:
+        try:
+            code = child.wait(timeout=55)
+        except BaseException:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            raise
+        if code:
+            raise subprocess.CalledProcessError(code, child.args)
+
+
+def prepare_runtime(install):
+    """Start an installed runtime or bootstrap only this checkout on Apple Silicon."""
+    script = install / "scripts" / "local-ollama.sh"
+    try:
+        if os.access(install / ".runtime" / "ollama" / "ollama", os.X_OK):
+            # The installed script already reuses an active loopback service.
+            subprocess.run([str(script), "start"], cwd=install, check=True, timeout=45)
+            return
+        if (install != ROOT or sys.platform != "darwin" or platform.machine() != "arm64"
+                or os.getenv("AIOS_HELPER_AUTO", "1") != "1"
+                or os.getenv("AIOS_METERED") == "1" or os.getenv("AIOS_OFFLINE") == "1"):
+            return
+        try:
+            with socket.create_connection((LOOPBACK, 11434), timeout=0.6):
+                return
+        except ConnectionRefusedError:
+            pass
+        if shutil.disk_usage(install).free < 2 * (1 << 30):
+            print("Local helper setup deferred. Free 2 GiB and restart.", flush=True)
+            return
+        print("First launch will download the signed Ollama runtime into this checkout "
+              "and a local helper model (about 523 MB). Set AIOS_HELPER_AUTO=0 to skip.",
+              flush=True)
+        _runtime_installer(script, install)
+    except (subprocess.SubprocessError, OSError) as error:
+        print(f"Could not start local Ollama ({error}). Continuing with AI OS. "
+              "Retry with ./scripts/local-ollama.sh setup.", flush=True)
+
+
 def start(number, browser, *, monitor=False):
     if health(number):
         print("AI OS is already running on this port. Reusing the connection.")
@@ -200,16 +248,7 @@ def start(number, browser, *, monitor=False):
         return 0
     require_free(number)
     python = environment()
-    if os.access(ROOT / ".runtime" / "ollama" / "ollama", os.X_OK):
-        try:
-            subprocess.run(
-                [str(ROOT / "scripts" / "local-ollama.sh"), "start"],
-                cwd=ROOT,
-                check=True,
-                timeout=45,
-            )
-        except (subprocess.SubprocessError, OSError) as error:
-            print(f"Could not start local Ollama ({error}). Continuing with AI OS.", flush=True)
+    prepare_runtime(ROOT)
     print("Starting AI OS on this computer …", flush=True)
     return supervise([str(python), "-E", "-B", "-m", "system", "--port", str(number)],
                      number, browser, monitor=monitor)

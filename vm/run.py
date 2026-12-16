@@ -332,6 +332,26 @@ def installed_runtime(folder):
     return folder
 
 
+@contextlib.contextmanager
+def host_helper(args, install):
+    """Only the host performs installation. Never touch models during disposable tests."""
+    if args.test or args.no_host_model:
+        yield
+        return
+    sys.path.insert(0, str(ROOT))
+    try:
+        from companion import aios
+        from system import helper_setup
+    finally:
+        sys.path.pop(0)
+    aios.prepare_runtime(install)
+    helper = helper_setup.start(install)
+    try:
+        yield
+    finally:
+        helper.close()
+
+
 def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser(description=__doc__)
@@ -405,9 +425,8 @@ def main():
                 disk, exe = setup()
             if args.prepare:
                 return
-            if not args.test and not args.no_host_model and (install / ".runtime/ollama/ollama").is_file():
-                subprocess.run([str(install / "scripts/local-ollama.sh"), "start"], cwd=install)
-            launch(args, disk, exe, scratch)
+            with host_helper(args, install):
+                launch(args, disk, exe, scratch)
 
 
 if __name__ == "__main__":

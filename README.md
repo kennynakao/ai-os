@@ -4,6 +4,10 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
+## Local helper on first launch
+
+Normal starts check for Qwen3 0.6B in local Ollama and fetch it once if missing (about 523 MB). The Mac hosts the model when running the desktop VM. A fresh Apple silicon checkout can also install the pinned Ollama runtime with 2 GiB free. Setup continues to the workspace if the runtime takes over 55 seconds. For a manual retry use `./scripts/local-ollama.sh setup`. Other hosts need a local Ollama service. Set `AIOS_HELPER_AUTO=0` before launch to skip unattended installation. See [helper setup](docs/helper-setup.md) and [platform support](docs/platforms.md).
+
 ## Saved context
 
 The 0.9 preview encrypts the saved workspace, including notes, conversations, imported text, events and workflow history. It requires OpenSSL 3.5 or newer with ML-KEM support. The Linux desktop includes it. Direct Mac chat looks for Homebrew OpenSSL 3 or 4. The first start with this version migrates the selected workspace. Stop older sessions and keep a protected backup before upgrading. Read the [key and recovery guide](docs/vault.md). Older versions cannot open a migrated database.

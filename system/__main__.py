@@ -8,7 +8,9 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import __version__, helper_setup
+from .pqcrypto import CryptoError
+from .vault import VaultError
 from .engine import Engine, checked
 from .handoff import Handoffs, MAX_WIRE_BYTES
 
@@ -140,6 +142,7 @@ class WorkspaceServer(ThreadingHTTPServer):
 def serve(port, home):
     server = WorkspaceServer(port)
     server.engine = Engine(home)
+    server.helper = helper_setup.start()
     print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
     try:
         server.engine.workflows.start()
@@ -147,6 +150,7 @@ def serve(port, home):
     except KeyboardInterrupt:
         pass
     finally:
+        server.helper.close()
         server.engine.workflows.close()
         server.server_close()
 
@@ -156,4 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     os.umask(0o077)
-    serve(args.port, os.getenv("AIOS_HOME", str(WEB.parent / ".runtime" / "data")))
+    try:
+        serve(args.port, os.getenv("AIOS_HOME", str(WEB.parent / ".runtime" / "data")))
+    except (VaultError, CryptoError) as error:
+        raise SystemExit(str(error)) from None
