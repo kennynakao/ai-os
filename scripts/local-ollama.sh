@@ -68,7 +68,7 @@ select_device() {
     # In some restricted desktop sessions Metal reports a zero-memory device.
     # Offloading even zero layers can still try to allocate a Metal context.
     if [ "${AIOS_CPU_ONLY:-0}" = 1 ] || ! "$runtime/ollama/llama-server" --list-devices 2>/dev/null | grep -Eq '[1-9][0-9]* MiB,'; then
-        export LLAMA_ARG_DEVICE=none LLAMA_ARG_N_GPU_LAYERS=0
+        export LLAMA_ARG_DEVICE=none LLAMA_ARG_FIT=off LLAMA_ARG_N_GPU_LAYERS=0
     fi
 }
 start_server() {
