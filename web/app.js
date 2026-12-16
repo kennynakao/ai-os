@@ -88,20 +88,48 @@ let state,
   timer,
   watch = '',
   pageKey = '',
-  locked = false;
+  locked = false,
+  // Chat ID whose transcript is confirmed on screen. null while a switch is loading.
+  shown = null,
+  // One-use consent for the cloud preview open in the dialog: {id, digest, model}.
+  consent = null,
+  reviewTicket = 0,
+  // Prefs revision the visible settings controls were drawn from.
+  settingsRevision,
+  lastCloud;
+// Unconfirmed submissions by chat ('' for a new chat). Each keeps its request_id
+// until the server confirms a job, so a retry never schedules duplicate work.
+const ops = new Map();
+const transcriptReady = () => shown === chat;
 const hostName = () => (state.host.os === 'Darwin' ? 'This Mac' : state.host.os + ' · ' + state.host.arch);
 const display = (m) =>
   ({ openai: 'OpenAI', anthropic: 'Claude', auto: 'Auto', search: 'File search', offline: 'Offline' })[m] ||
   m;
+// `uncertain` marks failures where the server may still have acted on the request.
+const failure = (message, uncertain, status) => Object.assign(new Error(message), { uncertain, status });
 async function api(path, body) {
-  const response = await fetch('/api/' + path, {
-    headers: { 'X-AIOS': 'workspace', 'Content-Type': 'application/json' },
-    method: body ? 'POST' : 'GET',
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Request failed.');
+  let response, result;
+  try {
+    response = await fetch('/api/' + path, {
+      headers: { 'X-AIOS': 'workspace', 'Content-Type': 'application/json' },
+      method: body ? 'POST' : 'GET',
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw failure('Could not reach the workspace.', true);
+  }
+  try {
+    result = await response.json();
+  } catch {
+    throw failure('The workspace response was incomplete.', response.ok || !(response.status < 500), response.status);
+  }
+  if (!response.ok) throw failure(result?.error || 'Request failed.', !(response.status < 500), response.status);
   return result;
+}
+function operationId() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 let notice;
 function toast(text) {
@@ -112,6 +140,8 @@ function toast(text) {
 }
 function modal(title, html) {
   watch = '';
+  consent = null;
+  reviewTicket = 0;
   $('inside').innerHTML =
     `<div class="line"><h2 id="dialog-title" class="wrap">${e(title)}</h2><span class="spacer"></span>${btn('close', '', icon('x'), 'icon', 'Close')}</div>` +
     html;
@@ -119,9 +149,15 @@ function modal(title, html) {
 }
 function close() {
   watch = '';
+  consent = null;
+  reviewTicket = 0;
   $('modal').close();
 }
-$('modal').addEventListener('close', () => (watch = ''));
+$('modal').addEventListener('close', () => {
+  watch = '';
+  consent = null;
+  reviewTicket = 0;
+});
 $('modal').addEventListener('click', (ev) => {
   if (ev.target === $('modal')) close();
 });
@@ -224,7 +260,9 @@ function sidebar() {
   $('lamp').classList.toggle('muted', !online);
   $('activity').classList.toggle('busy', !!jobs.length);
   $('activity').dataset.tip = jobs.length ? 'Activity · ' + jobs.length + ' active' : 'Activity';
-  const heading = view === 'chat' ? state.chats?.find((c) => c.id === chat)?.title || turns[0]?.question || 'New chat' : names[view];
+  const heading = view === 'chat'
+    ? state.chats?.find((c) => c.id === chat)?.title || turns[0]?.question || (chat && !transcriptReady() ? 'Opening chat…' : 'New chat')
+    : names[view];
   $('viewTitle').textContent = heading;
   $('viewTitle').title = heading;
   document.title = heading + ' · AI OS';
@@ -454,6 +492,7 @@ function render(force = false) {
   const key = JSON.stringify([
     view,
     chat,
+    shown,
     view === 'chat' ? [turns, state.inventory.models.length] : state.jobs.map((j) => [j.updated, j.progress]),
     state.prefs,
     view === 'settings' ? state.compute : view === 'library' ? [state.compute?.fits, state.suggestions] : undefined,
@@ -475,6 +514,7 @@ function render(force = false) {
           : transcript()
         : view === 'workflows' ? workflowScreen()
         : `<div class="page">${{ library, activity, data: mapView, settings, host: environment }[view]()}</div>`;
+    if (view === 'settings') settingsRevision = state.prefs_revision;
     if (openModels && view === 'library' && document.querySelector('.other-models')) document.querySelector('.other-models').open = true;
     if (openHelp && view === 'settings') document.querySelector('.resource-help').open = true;
     if (force) el.scrollTop = 0;
@@ -525,11 +565,19 @@ async function refresh(force = false, polling = false) {
     lastSnapshot = performance.now();
     revision = next.revision;
     state = next.state;
-    if (next.turns) turns = next.turns;
+    if (next.turns) {
+      turns = next.turns;
+      shown = c;
+    }
     $('network').hidden = true;
+    noticeCloud(state.prefs?.cloud, true);
+    if (consent && !state.reviews?.some((r) => r.id === consent.id && r.model === consent.model)) staleReview();
     if (chat && state.chats && !state.chats.some((item) => item.id === chat) && !turns.length) {
-      discardDraft(chat);
+      // Deleted elsewhere. Keep any unsent text recoverable, never the old history.
+      rescueDraft(chat);
+      ops.delete(chat);
       chat = '';
+      shown = '';
       restoreDraft('');
       writeLocation(true);
     }
@@ -545,14 +593,72 @@ async function refresh(force = false, polling = false) {
     }
   }
 }
-function review(id) {
-  const j = state.jobs.find((t) => t.id === id) || turns.find((t) => t.id === id);
-  if (!j || j.status !== 'approval') return toast('Request no longer pending.');
-  watch = '';
-  modal(
-    'Send this to ' + display(j.model) + '?',
-    `<p>${e(j.reason)}</p><p>Uses ${e(state.cloud_models[j.model])} with separate API billing. Previous messages are excluded.</p><div class="label">Full outgoing message</div><pre>${e(j.review)}</pre><div class="buttons">${btn('approve', id, 'Send once', 'primary') + btn('stop', id, 'Decline', 'border')}</div>`,
-  );
+function noticeCloud(cloud, remote) {
+  if (cloud !== 'off' && cloud !== 'ask') return;
+  const changed = lastCloud !== undefined && lastCloud !== cloud;
+  lastCloud = cloud;
+  if (changed)
+    toast((cloud === 'off' ? 'Cloud access changed to Local only.' :
+      'Cloud access changed to Ask before cloud. Each request still needs your approval.') +
+      (remote ? ' Changed in another window.' : ''));
+}
+// Active reviews come from their own list, so a pending request stays reviewable
+// even after newer jobs push it out of the bounded activity feed.
+const pendingReview = (id) => state?.reviews?.find((r) => r.id === id);
+function reviewDialog(id, pending, body, ready) {
+  const reason = (state.jobs.find((t) => t.id === id) || turns.find((t) => t.id === id))?.reason;
+  // Send stays disabled unless the exact message for this request is on screen.
+  modal('Send this to ' + display(pending.model) + '?',
+    (reason ? `<p>${e(reason)}</p>` : '') + body +
+    `<div class="buttons"><button type="button" data-act="approve" data-id="${e(id)}" class="primary" ${ready ? '' : 'disabled'}>Send once</button>` +
+    btn('stop', id, 'Decline', 'border') + '</div>');
+}
+async function review(id) {
+  const pending = pendingReview(id);
+  if (!pending) return toast('Request no longer pending.');
+  reviewDialog(id, pending, '<p class="dim" id="review-status">Loading the exact outgoing message…</p>', false);
+  const ticket = reviewTicket = Math.random() + 1;
+  let preview, problem = '';
+  try {
+    preview = await api('review', { id });
+  } catch (err) {
+    problem = err.message || 'Could not load this request.';
+  }
+  // Ignore a preview that arrives after the dialog closed or another review opened.
+  if (ticket !== reviewTicket || !$('modal').open) return;
+  const current = pendingReview(id);
+  if (!problem && (!current || !preview || preview.id !== id || preview.model !== current.model ||
+      typeof preview.message !== 'string' || typeof preview.digest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(preview.digest)))
+    problem = 'This request changed or is no longer pending.';
+  if (problem) {
+    reviewDialog(id, current || pending, `<div class="notice">${e(problem)} Nothing was sent.</div>`, false);
+    return;
+  }
+  reviewDialog(id, current,
+    `<p>Uses ${e(preview.provider_model)} with separate API billing. Previous messages are excluded.</p>` +
+    `<div class="label">Full outgoing message</div><pre id="review-message">${e(preview.message)}</pre>`, true);
+  // modal() clears consent; bind the one-use approval to this exact preview.
+  reviewTicket = ticket;
+  consent = { id, digest: preview.digest, model: preview.model };
+}
+function staleReview() {
+  consent = null;
+  const send = $('inside')?.querySelector('[data-act="approve"]');
+  if (send) send.disabled = true;
+  const message = $('review-message');
+  if (message) message.insertAdjacentHTML('beforebegin', '<div class="notice">This request is no longer pending. Nothing was sent.</div>');
+}
+async function approve(id) {
+  const granted = consent;
+  consent = null; // One use, whatever the outcome.
+  if (!granted || granted.id !== id || !$('modal').open || !pendingReview(id)) {
+    close();
+    toast('Open Review again. The preview is missing or out of date.');
+    return false;
+  }
+  await api('approve', { id, digest: granted.digest });
+  return true;
 }
 async function upload(list, use) {
   if (!list.length || importing) return;
@@ -639,6 +745,8 @@ async function action(a, id) {
   if (a === 'new') {
     if (!chat && view === 'chat' && ($('prompt').value.trim() || attached.length)) {
       if (!confirm('Clear this unsent draft and start a new chat?')) return;
+      retryable.delete('');
+      ops.delete('');
       discardDraft('');
       restoreDraft('');
     }
@@ -703,11 +811,15 @@ async function action(a, id) {
     return;
   }
   if (a === 'stop' || a === 'approve') {
-    await api(a, { id });
+    if (a === 'approve') {
+      if (!(await approve(id))) return;
+    } else await api(a, { id });
     close();
     await refresh();
     return;
   }
+  if (a === 'check-status') return deliver(chat, true);
+  if (a.startsWith('orphan-')) return recoverDraft(a.slice(7));
   if (a.startsWith('delete-')) {
     const kind = a.split('-')[1];
     if (
@@ -722,9 +834,12 @@ async function action(a, id) {
     attached = attached.filter((f) => f !== id);
     close();
     if (kind === 'chat') {
-      discardDraft(id);
+      rescueDraft(id);
+      retryable.delete(id);
+      ops.delete(id);
       if (id === chat) {
         chat = '';
+        shown = '';
         turns = [];
         restoreDraft('');
         writeLocation(true);
@@ -756,40 +871,102 @@ document.addEventListener('change', async (ev) => {
       await upload(files, view === 'chat');
     }
     if (id === 'cloud' || id === 'stream' || id === 'compute') {
-      await api('settings', { cloud: $('cloud').value, stream: $('stream').checked, compute: $('compute')?.value });
-      if ($('cloud').value === 'off' && ['openai', 'anthropic'].includes(model)) model = 'auto';
+      // Patch only the changed control, against the revision these controls show.
+      let saved;
+      try {
+        saved = await api('settings', { [id]: id === 'stream' ? ev.target.checked : ev.target.value, revision: settingsRevision });
+      } catch (err) {
+        ev.target.blur();
+        await refresh(true).catch(() => {});
+        throw err;
+      }
+      if (saved.prefs?.cloud === 'off' && ['openai', 'anthropic'].includes(model)) model = 'auto';
+      noticeCloud(saved.prefs?.cloud, false);
       ev.target.blur();
-      await refresh();
-      toast('Settings saved.');
+      await refresh(true);
+      if (!saved.cloud_changed) toast('Settings saved.');
     }
   } catch (err) {
     fail(err);
   }
 });
-$('ask').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
-  const prompt = $('prompt').value.trim();
-  if (!prompt || locked || importing || $('send').disabled || turns.some(active) || syncHarness()) return;
+function matchesOperation(body, draft) {
+  return draft && draft.text.trim() === body.prompt && draft.model === body.model &&
+    draft.harness === body.harness && JSON.stringify(draft.files) === JSON.stringify(body.files);
+}
+function currentDraft() {
+  return {text: $('prompt').value, files: attached, model, harness: currentHarness().id};
+}
+// Never resend from Check status. A new Send may reuse the original id
+// after a missing receipt, so even a very late first attempt is deduplicated.
+const retryable = new Map();
+async function deliver(key, checkOnly = false) {
+  const op = ops.get(key);
+  if (!op || locked) return;
   locked = true;
   compose();
   try {
-    const res = await api('submit', { chat, prompt, model, harness: currentHarness().id, files: attached });
-    discardDraft(chat);
-    chat = res.chat;
-    attached = [];
-    $('prompt').value = '';
-    $('prompt').style.height = '';
-    saveDraft();
-    writeLocation();
+    let res;
+    try {
+      if (checkOnly) {
+        const result = await api('submission-status', {request_id: op.body.request_id});
+        res = result.receipt;
+        if (!res) {
+          ops.delete(key);
+          retryable.set(key, op.body);
+          toast('No confirmation found. Review your draft and press Send to try again.');
+          return;
+        }
+      } else {
+        res = await api('submit', op.body);
+      }
+      if (!res?.id || !res.chat) throw failure('No confirmation received.', true);
+    } catch (err) {
+      if (!err.uncertain) ops.delete(key);
+      else toast('No confirmation received. Your message may have been sent. Use Check status before sending again.');
+      if (!err.uncertain) fail(err);
+      return;
+    }
+    ops.delete(key);
+    retryable.delete(key);
+    if (chat === key) {
+      // Keep anything typed since; clear only the text that was just sent.
+      if (matchesOperation(op.body, currentDraft())) {
+        attached = [];
+        $('prompt').value = '';
+        $('prompt').style.height = '';
+      }
+      discardDraft(key);
+      if (res.chat !== chat) {
+        chat = res.chat;
+        shown = null;
+        turns = [];
+      }
+      saveDraft();
+      writeLocation();
+    } else {
+      if (matchesOperation(op.body, draftCache.get(key))) discardDraft(key);
+      toast('Message confirmed.');
+    }
     await refresh(true);
-    if (state.jobs.find((j) => j.id === res.id)?.status === 'approval') review(res.id);
-  } catch (err) {
-    fail(err);
+    if (chat === res.chat && pendingReview(res.id)) review(res.id).catch(fail);
   } finally {
     locked = false;
     compose();
     if (!$('modal').open) $('prompt').focus();
   }
+}
+$('ask').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const prompt = $('prompt').value.trim();
+  if (!prompt || locked || importing || $('send').disabled || turns.some(active) || syncHarness()) return;
+  if (!transcriptReady() || ops.has(chat)) return;
+  // The destination is the chat whose transcript is confirmed on screen.
+  const previous = retryable.get(chat);
+  const request_id = previous && matchesOperation(previous, currentDraft()) ? previous.request_id : operationId();
+  retryable.delete(chat);
+  ops.set(chat, { body: { chat, prompt, model, harness: currentHarness().id, files: attached.slice(), request_id } });
+  await deliver(chat).catch(fail);
 });
 $('prompt').addEventListener('input', () => {
   fitPrompt();

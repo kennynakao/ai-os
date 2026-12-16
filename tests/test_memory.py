@@ -131,8 +131,11 @@ class ContextRoutingTests(unittest.TestCase):
             pending = self.change("sync", {"chat": item["chat"]})
             self.assertNotIn(self.note, json.dumps(pending))
             job = next(j for j in pending["state"]["jobs"] if j["id"] == proposal["id"])
-            self.assertEqual(job["review"], "Run tests")
-            self.change("approve", {"id": proposal["id"]})
+            self.assertNotIn("review", job)
+            opened = self.change("review", {"id": proposal["id"]})
+            self.assertEqual(opened["message"], "Run tests")
+            self.assertNotIn(self.note, json.dumps(opened))
+            self.change("approve", {"id": proposal["id"], "digest": opened["digest"]})
             self.chat.assert_called_once()
             self.assertEqual(self.chat.call_args.args[:2],
                              ("openai", [{"role": "user", "content": "Run tests"}]))

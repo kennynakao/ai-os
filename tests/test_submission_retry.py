@@ -42,6 +42,14 @@ class SubmissionRetry(unittest.TestCase):
         with restarted.store.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM submissions").fetchone()[0], 0)
 
+    def test_checking_status_never_enqueues_a_request(self):
+        request = {"request_id": self.body["request_id"]}
+        self.assertIsNone(self.app.change("submission-status", request)["receipt"])
+        self.assertFalse(self.app.active)
+        ref = self.app.submit(self.body)
+        self.assertEqual(self.app.change("submission-status", request), {"receipt": ref})
+        self.assertEqual(len(self.app.active), 1)
+
     def test_replay_only_matches_the_exact_intent(self):
         a, b = [self.app.store.upload(n, "source") for n in ("a.txt", "b.txt")]
         data = dict(self.body, files=[a, b])

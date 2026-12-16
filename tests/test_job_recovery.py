@@ -37,6 +37,7 @@ class JobRecoveryTests(unittest.TestCase):
         engine = self.engine
         engine.change("settings", {"cloud": "ask", "stream": True})
         ref = engine.submit({"model": "openai", "prompt": "Check draft"})
+        ref["digest"] = engine.review(ref["id"])["digest"]
         with patch.object(providers, "chat") as send:
             with patch.object(vault.os, "replace", side_effect=OSError(errno.ENOSPC, "full")) as save:
                 with suppress(OSError, ValueError, RuntimeError):

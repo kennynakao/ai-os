@@ -141,7 +141,7 @@ class MonitorTests(unittest.TestCase):
         job = self.engine.submit(dict(prompt="secret", model="openai"))["id"]
         self.assertEqual(self.engine.monitor()["state"], "idle")
         with patch.object(providers, "chat", return_value="secret cloud answer"):
-            self.engine.control(job, "approve")
+            self.engine.control(job, "approve", self.engine.review(job)["digest"])
         with patch.object(providers, "pull"):
             self.engine.pull("other")
         with patch.object(providers, "chat", side_effect=providers.ProviderError("secret error")):

@@ -9,6 +9,54 @@ function saveDraft() {
 function discardDraft(id) {
   draftCache.delete(id);
 }
+// Unsent text whose conversation was deleted. It stays in this tab, apart from
+// any chat, until the writer copies it, moves it to a new chat or discards it.
+let orphan = null;
+function rescueDraft(id) {
+  const value = id === chat
+    ? { text: $('prompt').value, files: [...attached], model, harness }
+    : draftCache.get(id);
+  draftCache.delete(id);
+  const text = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
+  const files = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
+  if (!text.trim() && !files.length) return;
+  if (orphan && !confirm('Another chat with an unsent draft was deleted. Replace the draft you have not recovered yet?')) return;
+  orphan = { text, files, model: value.model, harness: value.harness };
+  toast('This chat was deleted. Your unsent draft was kept below.');
+}
+async function recoverDraft(choice) {
+  const item = orphan;
+  if (!item) return;
+  if (choice === 'copy') {
+    try {
+      await navigator.clipboard.writeText(item.text);
+      toast('Draft copied.');
+    } catch {
+      modal('Copy draft', '<textarea id="copy-draft" readonly rows="7">' + e(item.text) + '</textarea>');
+      $('copy-draft').select();
+    }
+    return;
+  }
+  if (choice === 'discard') {
+    if (!confirm('Discard the recovered draft? This cannot be undone.')) return;
+    orphan = null;
+    return compose();
+  }
+  if (choice !== 'move') return;
+  await go('chat', '');
+  if (orphan !== item) return;
+  if (($('prompt').value.trim() || attached.length) &&
+      !confirm('Replace the draft in the new chat with the recovered text?')) return;
+  orphan = null;
+  $('prompt').value = item.text;
+  attached = item.files;
+  if (typeof item.model === 'string') model = item.model;
+  if (typeof item.harness === 'string') harness = item.harness;
+  compose();
+  saveDraft();
+  fitPrompt();
+  $('prompt').focus();
+}
 function restoreDraft(id) {
   const value = draftCache.get(id);
   $('prompt').value = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
@@ -34,14 +82,20 @@ async function go(k, c, fromBrowser = false) {
   if (locked) return;
   close();
   toggleHistory(false);
-  if (c !== undefined && c !== chat) {
+  const switching = c !== undefined && c !== chat;
+  if (switching) {
     saveDraft();
     chat = c;
     turns = [];
+    // Unconfirmed until this chat's transcript arrives. Send stays disabled.
+    shown = c ? null : '';
+    revision = '';
     restoreDraft(c);
   }
   view = k;
   if (!fromBrowser) writeLocation();
+  // Clear the old transcript now and show the destination title, even if sync is slow or fails.
+  if (switching && state) render(true);
   await refresh(true);
   if (view === 'chat') {
     fitPrompt();
@@ -201,9 +255,19 @@ function updateComposer() {
   const overflow = model === 'auto' && cloud.length > 0 && size > 8000;
   const footer = $('extras');
   let html = '';
-  if (hold && !overflow) $('send').disabled = true;
-  if (gone) $('send').disabled = true;
-  if (task) {
+  if (gone || (hold && !overflow)) $('send').disabled = true;
+  // Never send while the screen shows another chat, or while an earlier send is unconfirmed.
+  const unsure = ops.get(chat);
+  if (!transcriptReady() || unsure) $('send').disabled = true;
+  if (orphan) {
+    html = '<small>Unsent draft from a deleted chat.</small>' +
+      btn('orphan-copy','',icon('copy') + 'Copy','chip') +
+      btn('orphan-move','',icon('plus') + 'Move to new chat','chip') +
+      btn('orphan-discard','',icon('trash') + 'Discard','chip');
+  } else if (unsure && !locked) {
+    html = '<small>No confirmation received. Check before sending again.</small>' +
+      btn('check-status','',icon('refresh') + 'Check status','border');
+  } else if (task) {
     html = btn('trace',task.id,icon('pulse') + 'View activity','chip');
     if (task.status === 'approval') html += btn('review',task.id,'Review request','border');
     else if (task.status !== 'stopping') html += btn('stop',task.id,icon('stop') + 'Stop generating','chip');
@@ -243,6 +307,7 @@ function sourceFiles(turn) {
 }
 
 function transcript() {
+  if (!transcriptReady()) return '<div class="thread"><p class="dim" id="opening">Loading this chat…</p></div>';
   const rows = turns.map((turn) => {
     const pending = active(turn);
     const mode = harnesses().find((item) => item.id === turn.harness);

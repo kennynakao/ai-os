@@ -14,6 +14,9 @@ class ComposerIntegrityTests(unittest.TestCase):
             check=True, timeout=15,
         )
 
+    def test_navigation_recovers_without_a_subsequent_write(self):
+        self.check_client("reconnect")
+
     def test_compare_displays_files_in_submission_order(self):
         self.check_client("order")
 
@@ -71,6 +74,38 @@ const type = text => {el('prompt').value=text; el('prompt').oninput()};
 const submit = () => el('ask').onsubmit({preventDefault(){}});
 (async()=>{
   const mode = process.argv[1];
+  if (mode === 'reconnect') {
+    // The API can omit turns when the browser already has this chat's revision.
+    const a = 'a'.repeat(32), b = 'b'.repeat(32);
+    let online=true;
+    state.chats=[{id:a,title:'First'},{id:b,title:'Second'}];
+    context.fetch=async (url,opts)=>{
+      const body=JSON.parse(opts.body);
+      assert.equal(url,'/api/sync');
+      if(!online) throw Error('Simulated disconnect');
+      const revision = 'initial' + body.chat;
+      const response = {revision,state};
+      if(body.since !== revision) response.turns=[{
+        id:'c'.repeat(32),chat:body.chat,question:'Question',answer:'Answer',model:'local:1b',status:'done',
+      }];
+      else response.updates={};
+      return {ok:true, json:async()=>response};
+    };
+    const go = id=>run("go('chat','"+id+"')");
+    await go(a);
+    assert.equal(run('turns.length'),1);
+    type('Still here');
+    online=false;
+    await go(b).catch(()=>{});
+    await go(a).catch(()=>{});
+    online=true;
+    await run('refresh(false)');
+    assert.equal(run('chat'),a);
+    assert.equal(run('turns.length'),1,'Unchanged history must reload after offline navigation');
+    assert.equal(el('prompt').value,'Still here');
+    assert.equal(el('send').disabled,false);
+    return;
+  }
   await sync();
   type('Review this');
   assert.equal(el('send').disabled, false);

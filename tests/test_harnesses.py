@@ -140,10 +140,12 @@ class HarnessTests(unittest.TestCase):
             self.chat.reset_mock()
             job = self.request(mode, [self.a, self.b], model="openai", chat=earlier["chat"])
             self.chat.assert_not_called()
-            preview = self.engine.state()["jobs"][0]["review"]
+            self.assertNotIn("review", self.engine.state()["jobs"][0])
+            opened = self.engine.change("review", {"id": job["id"]})
+            preview = opened["message"]
             self.assertNotIn("Private turn", preview)
             self.assertIn("b.md", preview)
-            self.engine.control(job["id"], "approve")
+            self.engine.control(job["id"], "approve", opened["digest"])
             self.assertEqual(self.chat.call_args.args[1], [{"role": "user", "content": preview}])
 
 

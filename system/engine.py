@@ -1,6 +1,7 @@
 """The router owns the boundary between a proposed request and a real call."""
 
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -21,6 +22,21 @@ def checked(value):
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
         raise ValueError("Invalid identifier.")
     return value
+
+
+PREF_KEYS = ("stream", "cloud", "compute")
+
+
+def prefs_revision(prefs):
+    """Opaque content version of the saved preferences, for stale-window checks."""
+    text = json.dumps(prefs, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def consent_digest(token, job, model, provider_model, message):
+    """Bind one review opening to the exact message, provider and provider model."""
+    text = json.dumps([token, job, model, provider_model, message], separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def harness_modes(events):
@@ -128,12 +144,15 @@ class Engine:
                     item["status"] = pending["status"]
                     item["reason"] = pending["changes"].get("reason", item["reason"])
                 if item["id"] in self.active:
-                    worker = self.active[item["id"]]
-                    item["progress"] = worker["progress"]
-                    if item["status"] == "approval" and "payload" in worker:
-                        item["review"] = worker["payload"]
+                    # Progress only. A pending cloud message is loaded on demand by
+                    # the person who opens its review, never in ordinary sync.
+                    item["progress"] = self.active[item["id"]]["progress"]
             plan = self.governor.snapshot(inventory, state["prefs"].get("compute", "auto"))
             state.update(
+                # Active reviews stay visible even after newer jobs push them out of
+                # the bounded activity feed. Summaries only, never the message body.
+                reviews=self._pending_reviews(),
+                prefs_revision=prefs_revision(state["prefs"]),
                 workflows=self.workflows.state(),
                 compute=plan,
                 suggestions=compute.suggestions(plan["hardware"], inventory["models"]),
@@ -151,6 +170,53 @@ class Engine:
                 },
             )
             return state
+
+    def _waiting(self, job):
+        run = self.active.get(job)
+        if (
+            not run
+            or run.get("workflow")
+            or "payload" not in run
+            or run.get("granted")
+            or run.get("model") not in CLOUD
+        ):
+            return None
+        return run
+
+    def _pending_reviews(self):
+        return [
+            dict(id=job, chat=run["chat"], model=run["model"],
+                 title=str(run.get("prompt") or "")[:100])
+            for job in list(self.active)
+            for run in [self._waiting(job)]
+            if run is not None
+        ]
+
+    def review(self, job):
+        """Return the exact pending cloud message once its reviewer opens it.
+
+        Each opening issues a fresh consent token, which replaces any earlier one,
+        so only the most recently shown preview can be approved, and only once.
+        """
+        with self.lock:
+            job = checked(job)
+            run = self._waiting(job)
+            if run is None:
+                raise ValueError("Request no longer pending.")
+            if self.store.prefs()["cloud"] != "ask":
+                raise ValueError("Cloud access is off. No request sent.")
+            provider_model = providers.cloud_model(run["model"])
+            token = uid()
+            digest = consent_digest(token, job, run["model"], provider_model, run["payload"])
+            run["consent"] = (token, digest)
+            return dict(
+                id=job,
+                chat=run["chat"],
+                model=run["model"],
+                provider_model=provider_model,
+                message=run["payload"],
+                digest=digest,
+            )
 
     def messages(self, chat):
         with self.lock:
@@ -524,7 +590,17 @@ class Engine:
             if saved and not work.get("pull"):
                 self.workflows.completed(job, answer)
 
-    def control(self, job, op):
+    def _consent(self, job, run, digest):
+        """Consume the one-use consent and confirm it matches what is about to be sent."""
+        consent = run.pop("consent", None)
+        if consent is None or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            return False
+        token, issued = consent
+        current = consent_digest(token, job, run["model"],
+                                 providers.cloud_model(run["model"]), run["payload"])
+        return hmac.compare_digest(digest, issued) and hmac.compare_digest(current, issued)
+
+    def control(self, job, op, digest=None):
         with self.lock:
             self._settle()
             run = self.active.get(checked(job))
@@ -532,6 +608,12 @@ class Engine:
                 raise ValueError("This task has already ended.")
             waiting = "payload" in run and not run.get("granted")
             if op == "approve" and waiting and self.store.prefs()["cloud"] == "ask":
+                # Approval is bound to the exact preview the reviewer opened. A
+                # missing, stale or reused digest fails closed without sending.
+                if not self._consent(job, run, digest):
+                    raise ValueError(
+                        "Open Review again. This approval does not match the current request."
+                    )
                 # Save the approval before granting it. If this write fails the
                 # review stays pending and nothing is sent.
                 self.store.record(
@@ -564,6 +646,38 @@ class Engine:
                 raise ValueError("This approval is no longer valid.")
         return {}
 
+    def settings(self, body):
+        """Patch only the preferences named in the request.
+
+        A client may send the `revision` it last displayed. If another window saved
+        preferences since then, nothing is written and the caller must reload.
+        """
+        if not isinstance(body, dict):
+            raise ValueError("Invalid preferences.")
+        fields = set(body) - {"revision"}
+        if not fields or fields - set(PREF_KEYS):
+            raise ValueError("Invalid preferences.")
+        with self.lock:
+            current = self.store.prefs()
+            base = body.get("revision")
+            if base is not None and (
+                not isinstance(base, str) or not re.fullmatch("[0-9a-f]{32}", base)
+                or not hmac.compare_digest(base, prefs_revision(current))
+            ):
+                raise ValueError(
+                    "Settings changed in another window. Review the current settings and try again."
+                )
+            merged = dict(current)
+            merged.update((k, body[k]) for k in fields)
+            self.store.set_prefs(merged["stream"], merged["cloud"], merged.get("compute"))
+            if merged["cloud"] == "off":
+                for job, work in list(self.active.items()):
+                    if work.get("model") in CLOUD and not work.get("workflow"):
+                        self.control(job, "stop")
+            prefs = self.store.prefs()
+        return dict(prefs=prefs, revision=prefs_revision(prefs),
+                    cloud_changed=prefs["cloud"] != current["cloud"])
+
     def change(self, action, body):
         if action.startswith("memory/"):
             return self.memory.change(action[7:], body)
@@ -580,22 +694,27 @@ class Engine:
             return {"ids": ids} if action == "upload-many" else {"id": ids[0]}
         if action == "sync":
             return self.sync(body)
+        if action == "submission-status":
+            # Looking up an unacknowledged request must never enqueue it.
+            identity = checked(body.get("request_id"))
+            with self.lock:
+                return {"receipt": self.store.receipt(identity)}
         if action == "submit":
             return self.submit(body)
         if action == "pull":
             return self.pull(body.get("model"))
-        if action in ("approve", "stop"):
+        if action == "approve":
+            return self.control(body.get("id"), action, body.get("digest"))
+        if action == "stop":
             return self.control(body.get("id"), action)
+        if action == "review":
+            return self.review(body.get("id"))
         if action == "refresh":
             return self.inventory(True)
+        if action == "settings":
+            return self.settings(body)
         with self.lock:
-            if action == "settings":
-                self.store.set_prefs(body.get("stream"), body.get("cloud"), body.get("compute"))
-                if body["cloud"] == "off":
-                    for job, work in list(self.active.items()):
-                        if work["model"] in CLOUD:
-                            self.control(job, "stop")
-            elif action == "chat":
+            if action == "chat":
                 self.store.edit_chat(
                     checked(body.get("id")), {k: v for k, v in body.items() if k != "id"}
                 )

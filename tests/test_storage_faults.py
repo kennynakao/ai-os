@@ -171,23 +171,23 @@ class EngineFaultTests(Base):
         job = self.cloud()
         self.disk.fail_next(1)
         with self.assertRaises(OSError):
-            self.engine.control(job, "approve")
+            self.engine.control(job, "approve", self.engine.review(job)["digest"])
         self.assertFalse(self.engine.active[job].get("granted"))
         self.assertEqual(self.saved(job)[0]["status"], "approval")
         self.assertIn("state", self.engine.sync({}))
         self.chat.assert_not_called()
-        self.engine.control(job, "approve")
+        self.engine.control(job, "approve", self.engine.review(job)["digest"])
         self.chat.assert_called_once()
         self.assertEqual(self.status(job), "done")
         with self.assertRaises(ValueError):
-            self.engine.control(job, "approve")
+            self.engine.control(job, "approve", self.engine.review(job)["digest"])
         self.chat.assert_called_once()
 
     def test_approval_without_worker_is_interrupted_and_needs_new_review(self):
         job = self.cloud()
         with patch.object(self.engine, "_start", side_effect=RuntimeError("can't start new thread")):
             with self.assertRaisesRegex(ValueError, "No request was sent"):
-                self.engine.control(job, "approve")
+                self.engine.control(job, "approve", self.engine.review(job)["digest"])
         self.assertEqual(self.status(job), "interrupted")
         with self.assertRaisesRegex(ValueError, "already ended"):
             self.engine.control(job, "approve")
@@ -197,7 +197,7 @@ class EngineFaultTests(Base):
     def test_unsaved_attempt_record_blocks_cloud_call(self):
         job = self.cloud()
         self.disk.fail_next(2)  # Approval saves. The attempt record does not.
-        self.engine.control(job, "approve")
+        self.engine.control(job, "approve", self.engine.review(job)["digest"])
         self.chat.assert_not_called()
         row, events = self.saved(job)
         self.assertEqual(row["status"], "failed")
@@ -215,7 +215,7 @@ class EngineFaultTests(Base):
                 job = None
                 try:
                     job = self.engine.submit({"prompt": "Cloud %d" % offset, "model": "openai"})["id"]
-                    self.engine.control(job, "approve")
+                    self.engine.control(job, "approve", self.engine.review(job)["digest"])
                 except OSError:
                     pass
                 if job in self.engine.active:

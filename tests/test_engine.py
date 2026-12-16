@@ -149,18 +149,26 @@ class WorkspaceTests(unittest.TestCase):
         self.request("submit", body, status=400)
         self.request("settings", {"cloud": "ask", "stream": False})
         pending = self.request("submit", body)
-        review = self.job(pending)
-        self.assertEqual(review["status"], "approval")
+        self.assertEqual(self.job(pending)["status"], "approval")
+        self.assertNotIn("review", self.job(pending))
+        self.assertNotIn("Share just this", json.dumps(self.request("state")))
+        opened = self.request("review", {"id": pending["id"]})
+        review = {"review": opened["message"]}
+        self.assertEqual((opened["model"], opened["provider_model"]),
+                         ("anthropic", providers.cloud_model("anthropic")))
         self.assertIn("Share just this", review["review"])
         self.assertNotIn("Private question", review["review"])
         self.assertNotIn("Unrelated contents", review["review"])
         self.assertNotIn("Successful reply", review["review"])
         self.request("delete", {"kind": "file", "id": selected}, status=400)
         self.request("submit", body, status=400)
+        self.request("approve", pending, status=400)  # No digest: fails closed.
         self.chat.assert_not_called()
-        self.request("approve", {"id": pending["id"], "files": [old], "prompt": "Replacement"})
+        opened = self.request("review", {"id": pending["id"]})
+        self.request("approve", {"id": pending["id"], "files": [old], "prompt": "Replacement",
+                                 "digest": opened["digest"]})
         self.wait(pending)
-        self.request("approve", pending, status=400)
+        self.request("approve", dict(pending, digest=opened["digest"]), status=400)
         self.chat.assert_called_once()
         self.assertEqual(
             self.chat.call_args.args[:3],
@@ -261,7 +269,8 @@ class WorkspaceTests(unittest.TestCase):
         self.request("settings", {"cloud": "ask", "stream": True})
         self.chat.side_effect = RuntimeError("sensitive backend details")
         ref = self.request("submit", {"prompt": "One attempt", "model": "openai"})
-        self.request("approve", ref)
+        digest = self.request("review", ref)["digest"]
+        self.request("approve", dict(ref, digest=digest))
         self.wait(ref, "failed")
         state = self.request("state")
         self.assertNotIn("sensitive backend details", json.dumps(state))

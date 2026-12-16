@@ -170,6 +170,14 @@ class Store:
                 raise ValueError("File no longer available.")
             return dict(result)
 
+    def receipt(self, request_id):
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT j.id, j.chat FROM submissions s JOIN jobs j ON s.job=j.id WHERE s.request_id=?",
+                (request_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
     def submission(self, request_id, digest):
         """A lost acknowledgement must not enqueue a second local or paid call."""
         with self.connect() as db:

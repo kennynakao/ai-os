@@ -59,7 +59,7 @@ const send = () => elements.send.disabled;
 
 (async () => {
   // Retry keeps a source deleted elsewhere, in original read order, until removed.
-  run(`state = {files: [{id: 'a', name: 'Alpha.txt', size: 9, chars: 9}],
+  run(`shown = chat; state = {files: [{id: 'a', name: 'Alpha.txt', size: 9, chars: 9}],
     inventory: {models: [{name: 'm'}], cloud: []}, prefs: {cloud: 'off'}, compute: null};
     turns = [{id: 't', question: 'Compare', status: 'done', harness: 'direct', model: 'm', events: [
       {action: 'read', asset: 'z', label: 'Read Zeta.txt locally'},
