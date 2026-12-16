@@ -39,7 +39,25 @@ def _sync_dir(path):
         os.close(fd)
 
 
+UNSYNCED = ("Saved, but the storage device did not confirm the change. "
+            "Check free space and the disk before relying on it.")
+
+
+def _matches(path, data):
+    try:
+        with open(path, "rb") as f:
+            return hmac.compare_digest(f.read(len(data) + 1), data)
+    except OSError:
+        return False
+
+
 def _write(path, data, *, new=False):
+    """Publish data atomically.
+
+    Raise only if nothing was published. Return False if the rename took effect
+    but the directory sync failed: the data is committed and is never written
+    again as if it had failed, but its durability across power loss is unconfirmed.
+    """
     # Only ciphertext goes to the data directory. Key staging stays in the
     # private key directory. A new key may never overwrite an existing key.
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".saving-")
@@ -48,14 +66,25 @@ def _write(path, data, *, new=False):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        if new:
-            os.link(name, path)
-            os.unlink(name)
-        else:
-            os.replace(name, path)
-        _sync_dir(path.parent)
+        try:
+            if new:
+                os.link(name, path)
+            else:
+                os.replace(name, path)
+        except OSError:
+            # Some file systems report an error for a rename that took effect.
+            if not _matches(path, data):
+                raise
     finally:
-        Path(name).unlink(missing_ok=True)
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+    try:
+        _sync_dir(path.parent)
+    except OSError:
+        return False
+    return True
 
 
 def _keyfile(path, ident, create):
@@ -69,8 +98,10 @@ def _keyfile(path, ident, create):
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise VaultError("Use a private key directory owned by this account with mode 0700.")
         key = directory / (ident.hex() + ".key")
-        if create:
-            _write(key, pq.generate() + os.urandom(32), new=True)
+        if create and not _write(key, pq.generate() + os.urandom(32), new=True):
+            # No snapshot depends on this key yet. Never seal data with a key
+            # that could vanish after a power loss.
+            raise VaultError("Could not confirm the new workspace key was saved. Check the disk and retry.")
         fd = os.open(key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as handle:
             meta = os.fstat(fd)
@@ -159,8 +190,19 @@ def _legacy(path):
 
 
 @contextmanager
-def transaction(path, schema):
-    """Hold the advisory lock through read, mutation and atomic publication."""
+def transaction(path, schema, report=None):
+    """Hold the advisory lock through read, mutation and atomic publication.
+
+    Every transaction reads the snapshot afresh, so a retry after any failure
+    starts from what is actually on disk. A disk error before the atomic rename
+    raises and leaves the previous snapshot. After the rename the change is
+    committed and never raises. report(message) receives UNSYNCED if durability
+    is unconfirmed and None after a confirmed write.
+    """
+    def note(durable):
+        if report is not None:
+            report(None if durable else UNSYNCED)
+
     if fcntl is None or os.name != "posix":
         raise VaultError("The vault requires POSIX file locks and private keys. "
                          "On Windows run the workspace in WSL2 under the Linux home directory.")
@@ -191,7 +233,7 @@ def transaction(path, schema):
                     snapshot = _seal(ident, private, encoded)
                     if not hmac.compare_digest(_open(private, snapshot), encoded):
                         raise VaultError("Workspace migration verification failed.")
-                    _write(path, snapshot)
+                    note(_write(path, snapshot))
                 old = True
             else:
                 ident = os.urandom(16)
@@ -210,9 +252,19 @@ def transaction(path, schema):
         with db:
             yield db
         if not old or db.total_changes != changes or db.execute("PRAGMA schema_version").fetchone()[0] != schema_id:
-            _write(path, _seal(ident, private, _dump(db)))
+            note(_write(path, _seal(ident, private, _dump(db))))
         if not mark:
-            lock.seek(0)
-            lock.write(MAGIC + ident)
-            lock.flush()
-            os.fsync(fd)
+            # The snapshot is already committed. A failure here only defers the
+            # binding mark to the next transaction.
+            # Write unbuffered so a failed write cannot be retried on close, and
+            # never leave a partial mark that would later look like another workspace.
+            try:
+                if os.pwrite(fd, MAGIC + ident, 0) != len(MAGIC) + 16:
+                    raise OSError("Short write")
+                os.fsync(fd)
+            except OSError:
+                try:
+                    os.ftruncate(fd, 0)
+                except OSError:
+                    pass
+                note(False)

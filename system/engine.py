@@ -41,6 +41,9 @@ class Engine:
         self._monitor_revision = None
         self._monitor_usage = None
         self.last_check = 0
+        # Final outcomes whose write failed. Retried, never re-run.
+        self._unsettled = {}
+        self._retry_at = 0
         self.memory = Memory(self.store)
         self.workflows = Workflows(self)
 
@@ -94,6 +97,9 @@ class Engine:
             }
 
         with self.lock:
+            # Retry unsaved outcomes once space returns, at most every few seconds.
+            if self._unsettled and time.monotonic() >= self._retry_at:
+                self._settle()
             if body.get("brief") is True and since == self.store.revision + chat:
                 return {"updates": updates()}
 
@@ -117,10 +123,14 @@ class Engine:
             for item in state["jobs"]:
                 if item["kind"] == "chat":
                     item["harness"] = modes.get(item["id"], "direct")
+                pending = self._unsettled.get(item["id"])
+                if pending:
+                    item["status"] = pending["status"]
+                    item["reason"] = pending["changes"].get("reason", item["reason"])
                 if item["id"] in self.active:
                     worker = self.active[item["id"]]
                     item["progress"] = worker["progress"]
-                    if item["status"] == "approval":
+                    if item["status"] == "approval" and "payload" in worker:
                         item["review"] = worker["payload"]
             plan = self.governor.snapshot(inventory, state["prefs"].get("compute", "auto"))
             state.update(
@@ -147,6 +157,10 @@ class Engine:
             rows = self.store.messages(checked(chat))
             for row in rows:
                 row["harness"] = harness_modes(row["events"]).get(row["id"], "direct")
+                pending = self._unsettled.get(row["id"])
+                if pending:
+                    row["status"] = pending["status"]
+                    row.update({k: v for k, v in pending["changes"].items() if k in ("answer", "reason")})
                 if row["id"] in self.active:
                     row["answer"] = self.active[row["id"]]["partial"]
             return rows
@@ -172,6 +186,7 @@ class Engine:
             receipt = (identity, digest)
         inventory = self.inventory()
         with self.lock:
+            self._settle()
             if receipt:
                 previous = self.store.submission(*receipt)
                 if previous:
@@ -210,7 +225,6 @@ class Engine:
                     key, prompt, files, remote=route.model in CLOUD,
                     limit=compute.input_limit(plan) if plan else LOCAL_LIMIT,
                 )
-            job = self.store.new_job(chat, prompt, route.model, receipt=receipt)
             work = dict(
                 chat=chat,
                 started=time.monotonic(),
@@ -225,23 +239,29 @@ class Engine:
                 model=route.model,
                 stream=prefs["stream"],
             )
-            self.active[job] = work
-            self.store.event(job, "route", route.reason)
+            events = [("route", route.reason)]
             if plan:
-                self.store.event(job, "compute", compute.summary(plan))
+                events.append(("compute", compute.summary(plan)))
             for f in files:
-                self.store.event(job, "read", "Read " + f["name"] + " locally", f["id"])
+                events.append(("read", "Read " + f["name"] + " locally", f["id"]))
             if route.model not in ("search", "offline"):
-                self.store.event(job, "harness", harness["name"])
-                for step in skills:
-                    self.store.event(job, "skill", step)
-            self.store.update(job, "running", reason=route.reason)
+                events.append(("harness", harness["name"]))
+                events.extend(("skill", step) for step in skills)
+            status = "running"
             if route.model in CLOUD:
                 work["payload"] = self._payload(work, remote=True)
-                self.store.event(job, "review", "Waiting for approval. No cloud call made.")
-                self.store.update(job, "approval")
-            else:
-                self._start(job)
+                events.append(("review", "Waiting for approval. No cloud call made."))
+                status = "approval"
+            # One write for the job and its opening events. Nothing is reserved
+            # or shown unless it commits.
+            with self.store.batch():
+                job = self.store.new_job(chat, prompt, route.model, receipt=receipt)
+                for event in events:
+                    self.store.event(job, *event)
+                self.store.update(job, status, reason=route.reason)
+            self.active[job] = work
+            if status == "running":
+                self._launch(job, work, "failed", "Could not start the task. Try again.")
             return {"id": job, "chat": chat}
 
     def _payload(self, work, remote=False):
@@ -258,10 +278,13 @@ class Engine:
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_:/.-]{1,100}", name):
             raise ValueError("Enter a valid Ollama model name.")
         with self.lock:
+            self._settle()
             if any(w.get("pull") for w in self.active.values()):
                 raise ValueError("Another download is running.")
-            job = self.store.new_job(uid(), "Install " + name, name, "download")
-            self.active[job] = dict(
+            with self.store.batch():
+                job = self.store.new_job(uid(), "Install " + name, name, "download")
+                self.store.update(job, "running", reason="Downloading to local storage.")
+            work = self.active[job] = dict(
                 chat=None,
                 stop=threading.Event(),
                 model=name,
@@ -270,19 +293,74 @@ class Engine:
                 progress=None,
                 partial="",
             )
-            self.store.update(job, "running", reason="Downloading to local storage.")
-            self._start(job)
+            self._launch(job, work, "failed", "Could not start the download. Try again.")
             return {"id": job}
 
     def _start(self, job):
         threading.Thread(target=self._run, args=(job, self.active[job]), daemon=True).start()
 
+    def _launch(self, job, work, status, why):
+        """Start a committed job, or release its reservation and record why it did not run."""
+        try:
+            self._start(job)
+        except Exception:
+            work.setdefault("log", []).append(("error", why, None, time.time()))
+            self._finish(job, work, status, reason=why)
+            raise ValueError(why) from None
+
+    def _finish(self, job, work, status, *, usage=None, **changes):
+        """Release the reservation, then save buffered events with the final status.
+
+        Hold self.lock. Never raises. If storage fails, the outcome stays pending,
+        is shown in state and is retried. The task itself never runs again.
+        """
+        if self.active.get(job) is work:
+            del self.active[job]
+        events = work.pop("log", [])
+        earlier = self._unsettled.pop(job, None)
+        if earlier:
+            events = earlier["events"] + events
+        self._unsettled[job] = dict(events=events, status=status, usage=usage, changes=changes)
+        if self._settle():
+            return True
+        # Nothing new was committed. Make polling clients refresh the overlay.
+        self.store.revision = uid()
+        return False
+
+    def _settle(self):
+        """Write every pending outcome in one transaction. Hold self.lock."""
+        if not self._unsettled:
+            return True
+        pending = list(self._unsettled.items())
+        try:
+            with self.store.batch():
+                for job, entry in pending:
+                    self.store.record(job, entry["events"], entry["status"],
+                                      usage=entry["usage"], **entry["changes"])
+        except Exception:
+            self._retry_at = time.monotonic() + 5
+            return False
+        for job, entry in pending:
+            if self._unsettled.get(job) is entry:
+                del self._unsettled[job]
+        return True
+
+    def _flush(self, job, work):
+        """Durably save buffered events before a step that must leave a record."""
+        events = work.get("log")
+        if events:
+            self.store.record(job, events)
+            work["log"] = []
+
     def _run(self, job, work):
         stop, model = work["stop"], work["model"]
         usage = {} if work.get("plan") else None
+        work.setdefault("log", [])
 
         def log(action, text, asset=None):
-            return self.store.event(job, action, text, asset)
+            # Buffered. Saved with the next checkpoint or the final status, so a
+            # job costs a few snapshot writes instead of one per entry.
+            work["log"].append((action, text, asset, time.time()))
 
         next_check = time.monotonic() + 3
 
@@ -331,12 +409,19 @@ class Engine:
                     ):
                         raise InterruptedError()
                     messages = [{"role": "user", "content": work["payload"]}]
+                    before = len(work["log"])
                     log(
                         "attempt",
                         "Starting approved request to " + model + ". Delivery unconfirmed.",
                     )
                     for f in work["files"]:
                         log("outbound", "Included in approved request to " + model, f["id"])
+                    # Nothing leaves the device unless this record is saved first.
+                    try:
+                        self._flush(job, work)
+                    except Exception:
+                        del work["log"][before:]
+                        raise ValueError("Could not save the request record. No request was sent.") from None
                 answer = providers.chat(model, messages, work["stream"], emit, stop)
                 log("received", "Received reply from " + model + ".")
             else:
@@ -396,8 +481,7 @@ class Engine:
                 if stop.is_set():
                     raise InterruptedError()
                 log("write", "Saved answer on this device." if not work.get("pull") else answer)
-                self.store.update(job, "done", answer=answer, usage=usage)
-                self.active.pop(job, None)
+                saved = self._finish(job, work, "done", answer=answer, usage=usage)
         except Exception as error:
             with self.lock:
                 stopped = stop.is_set() or isinstance(error, InterruptedError)
@@ -411,35 +495,49 @@ class Engine:
                     )
                 )
                 log("stop" if stopped else "error", why)
-                self.store.update(job, "stopped" if stopped else "failed", reason=why)
-                self.active.pop(job, None)
+                self._finish(job, work, "stopped" if stopped else "failed", reason=why)
         else:
-            if not work.get("pull"):
+            # Hooks see only answers that are saved. A pending answer is kept
+            # for retry but does not trigger automation later.
+            if saved and not work.get("pull"):
                 self.workflows.completed(job, answer)
 
     def control(self, job, op):
         with self.lock:
+            self._settle()
             run = self.active.get(checked(job))
             if not run or run.get("workflow"):
                 raise ValueError("This task has already ended.")
             waiting = "payload" in run and not run.get("granted")
             if op == "approve" and waiting and self.store.prefs()["cloud"] == "ask":
+                # Save the approval before granting it. If this write fails the
+                # review stays pending and nothing is sent.
+                self.store.record(
+                    job, [("allow", "Approved once for " + run["model"] + ".", None, time.time())],
+                    "running",
+                )
                 run["granted"] = True
-                self.store.event(job, "allow", "Approved once for " + run["model"] + ".")
-                self.store.update(job, "running")
-                self._start(job)
+                # Never reuse an approval whose worker did not start.
+                self._launch(job, run, "interrupted",
+                             "Could not start the approved request. No request was sent. "
+                             "Submit it again to review.")
             elif op == "stop":
                 run["stop"].set()
                 if waiting:
-                    self.store.event(job, "deny", "Declined. No request sent.")
-                    self.store.update(job, "stopped", reason="Declined. No request sent.")
-                    self.active.pop(job)
+                    why = "Declined. No request sent."
+                    run.setdefault("log", []).append(("deny", why, None, time.time()))
+                    # Releases the reservation even if storage is unavailable.
+                    self._finish(job, run, "stopped", reason=why)
                 else:
-                    self.store.update(
-                        job,
-                        "stopping",
-                        reason="Stopping. A request in progress may already have been sent.",
-                    )
+                    try:
+                        self.store.update(
+                            job,
+                            "stopping",
+                            reason="Stopping. A request in progress may already have been sent.",
+                        )
+                    except Exception:
+                        # Informational only. The worker saves the final status.
+                        pass
             else:
                 raise ValueError("This approval is no longer valid.")
         return {}

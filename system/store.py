@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -73,17 +74,47 @@ class Store:
         self.db = self.home / "workspace.sqlite3"
         # Opaque per-process cursor. A new server invalidates all old views.
         self.revision = uid()
+        # Set when a committed snapshot could not be confirmed durable.
+        self.warning = ""
+        self._batch = threading.local()
         with self.connect() as db:
             db.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('running','approval','queued','stopping')")
 
+    def _report(self, message):
+        self.warning = message or ""
+
     @contextlib.contextmanager
     def connect(self):
-        with vault.transaction(self.db, SCHEMA) as con:
+        """One vault transaction: a single sealed snapshot write, all or nothing.
+
+        A nested call on the same thread joins the outer transaction, so a group
+        of store calls costs one write. Any exception that leaves a nested call
+        aborts the whole batch, even if the caller catches it. Do not start an
+        explicit BEGIN inside a batch, and never wait on another thread's store
+        access while holding one.
+        """
+        outer = getattr(self._batch, "db", None)
+        if outer is not None:
+            try:
+                yield outer
+            except BaseException:
+                self._batch.failed = True
+                raise
+            return
+        with vault.transaction(self.db, SCHEMA, report=self._report) as con:
             changes = con.total_changes
-            yield con
+            self._batch.db, self._batch.failed = con, False
+            try:
+                yield con
+            finally:
+                self._batch.db = None
+            if self._batch.failed:
+                raise vault.VaultError("A grouped change failed. Nothing from it was saved.")
             changed = con.total_changes != changes
         if changed:
             self.revision = uid()
+
+    batch = connect
 
     @staticmethod
     def _prefs(db):
@@ -163,12 +194,26 @@ class Store:
                 db.execute("INSERT INTO submissions VALUES(?,?,?)", (*receipt, job))
         return job
 
-    def event(self, job, action, label, file=None):
+    def event(self, job, action, label, file=None, created=None):
         with self.connect() as db:
             db.execute(
                 "INSERT INTO events(job,action,label,asset,created) VALUES (?,?,?,?,?)",
-                (job, action, label, file, time.time()),
+                (job, action, label, file, time.time() if created is None else created),
             )
+
+    def record(self, job, events=(), status=None, *, usage=None, **changes):
+        """Commit buffered (action, label, asset, created) events and an optional
+        status change in one transaction. Return False if the job was deleted."""
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM jobs WHERE id=?", (job,)).fetchone():
+                return False
+            db.executemany(
+                "INSERT INTO events(job,action,label,asset,created) VALUES (?,?,?,?,?)",
+                [(job, *event) for event in events],
+            )
+            if status is not None:
+                self.update(job, status, usage=usage, **changes)
+        return True
 
     def update(self, job, status, *, usage=None, **changes):
         changes.update(status=status, updated=time.time())
@@ -311,6 +356,7 @@ class Store:
             events=events,
             prefs=prefs,
             db_size=self.db.stat().st_size,
+            storage_warning=self.warning,
         )
 
     def messages(self, chat):
