@@ -165,6 +165,8 @@ class LocalAgent:
         # Per-path revision and exact text of what this task read or wrote.
         self.revisions = {}
         self.sources = OrderedDict()
+        # Every path this task tried to read or change, beyond the bounded working set.
+        self.touched = set()
 
     def _reset(self):
         if self.turn:
@@ -178,6 +180,7 @@ class LocalAgent:
         self.facts.clear()
         self.revisions.clear()
         self.sources.clear()
+        self.touched.clear()
         if self.tools:
             self.tools.close()
             self.tools = None
@@ -236,7 +239,8 @@ class LocalAgent:
         path = args["path"]
         before = self.sources[path]["text"]
         if name == "file_replace":
-            if before.count(args["old"]) != 1:
+            # Same overlapping-match rule as the tool, so a preview never promises a rejected edit.
+            if not agent_files._once(before, args["old"]):
                 raise ValueError("Provide a passage that occurs exactly once in " + path + ".")
             after = before.replace(args["old"], args["new"], 1)
             backup = "A backup checkpoint of the current bytes is saved to private Trash first. Undo restores it."
@@ -269,6 +273,19 @@ class LocalAgent:
         except (OSError, RuntimeError, ValueError):
             return None
 
+    def _absent(self, path):
+        """True only if the name is verifiably free. A failed read is not absence."""
+        files = (getattr(self.tools, "backends", None) or {}).get("file")
+        try:
+            if files is not None and hasattr(files, "absent"):
+                return files.absent(path) is True
+            listing = self.tools.call("file_list", {"path": _parent(path) or "."})
+        except (OSError, RuntimeError, ValueError):
+            return False
+        # Fallback only: a complete listing without that name. Unsafe entries are
+        # hidden from listings, so this is weaker than the direct check above.
+        return not listing["truncated"] and all(e["path"] != path for e in listing["entries"])
+
     def _verify(self, name, args, snap):
         """Check the actual destination, not the tool's claim."""
         src, dest, problems = args["path"], args["destination"], []
@@ -278,11 +295,12 @@ class LocalAgent:
             problems.append(dest + " is missing or unreadable")
         elif got["revision"] != expected["revision"] or got["text"] != expected["text"]:
             problems.append(dest + " does not match the source bytes")
-        still = self._read_or_none(src)
-        if name == "file_copy" and (still is None or still["revision"] != expected["revision"]):
-            problems.append("the original " + src + " changed or disappeared")
-        if name == "file_move" and still is not None:
-            problems.append("the original " + src + " is still present")
+        if name == "file_copy":
+            still = self._read_or_none(src)
+            if still is None or still["revision"] != expected["revision"]:
+                problems.append("the original " + src + " changed or disappeared")
+        if name == "file_move" and not self._absent(src):
+            problems.append("the original name " + src + " is still occupied or could not be checked")
         if snap["before"] is not None:
             try:
                 listing = self.tools.call("file_list", {"path": snap["folder"]})
@@ -330,10 +348,24 @@ class LocalAgent:
 
     def _missing(self, goal):
         """Name a requested file action that no successful step performed."""
-        if re.search(r"\bcop(y|ies|ied|ying)\b", goal, re.I) and "file_copy" not in self.trail:
+        # File names are data, not verbs: "Summarize copy.txt" asks for no copy.
+        text = re.sub(r'(?<!\w)"[^"]*"(?!\w)|(?<!\w)\'[^\']*\'(?!\w)|[^\s"\',]*[./][^\s"\',]*\w',
+                      " FILENAME ", goal)
+        done = set(self.trail)
+        if re.search(r"\bcop(y|ies|ied|ying)\b", text, re.I) and "file_copy" not in done:
             return "Not complete: no file was copied. "
-        if re.search(r"\b(renam\w*|mov(e|es|ed|ing))\b", goal, re.I) and "file_move" not in self.trail:
+        if re.search(r"\b(renam\w*|mov(e|es|ed|ing))\b", text, re.I) and "file_move" not in done:
             return "Not complete: no file was renamed or moved. "
+        if (re.search(r"\b(create|make|write|save)\s+(?:(?:a|an|the|new|text|empty)\s+)*"
+                      r"(?:file|note|document|FILENAME)\b", text, re.I)
+                and not done & {"file_write", "file_copy"}):
+            return "Not complete: no file was created. "
+        if (re.search(r"\b(edit|change|replace|update|modify|rewrite|append|insert)\b", text, re.I)
+                and not done & set(EDITS)):
+            return "Not complete: no file was edited. "
+        if (re.search(r"\b(?:(?:create|make)\s+(?:(?:a|an|the|new)\s+)*folder|new\s+(?:\w+\s+)?folder)\b",
+                      text, re.I) and "file_mkdir" not in done):
+            return "Not complete: no folder was created. "
         return ""
 
     # -- operator-only recovery ---------------------------------------------
@@ -360,12 +392,37 @@ class LocalAgent:
                 raise ValueError("Choose an edit to undo.")
             value = self._files(lambda files: files.revert(body["ticket"], body["revision"]))
             self._forget(value["path"])
+            stale = bool(self.turn and (self.turn.get("undo") or {}).get("ticket") == body["ticket"])
             for holder in (self.turn, self.last):
                 if holder and (holder.get("undo") or {}).get("ticket") == body["ticket"]:
                     holder["undo"] = None
             notice = ("Undid the edit to " + value["path"] + ". Restored " + str(value["size"])
                       + " bytes. The edited version is kept in Trash.")
+            self._invalidate(value["path"], stale, "undid an edit to")
+        if action == "restore":
+            self._invalidate(value["path"], False, "restored")
+        if value.get("warning"):
+            notice += " " + value["warning"]
         return dict(self._status(), trash=self._trash(), notice=notice)
+
+    def _invalidate(self, path, stale, verb):
+        """End an open step whose results depend on a file the operator just changed.
+
+        Its result, preview or pending summary describes bytes that are no longer
+        current. The turn stays visible, but with a fresh id and phase done, so no
+        later next or approve can act on it.
+        """
+        turn = self.turn
+        if not turn or turn["phase"] == "done":
+            return
+        args = turn.get("arguments") or {}
+        if not (stale or path in self.touched or path in (args.get("path"), args.get("destination"))):
+            return
+        self._forget(path)
+        turn.update(id=uid(), phase="done", outcome="partial", tool="",
+                    answer=("Stopped: you " + verb + " " + path + " while this task was open, so its "
+                            "earlier results are out of date. Completed steps stay in effect. "
+                            "Start a new task to continue.")[:600])
 
     def close(self):
         self.stop.set()
@@ -467,11 +524,20 @@ class LocalAgent:
             if step == 1:
                 raise ValueError("No tool matched. Try a concrete action with a file name, app or URL.")
             outcome = "complete"
+            missing = self._missing(goal)
             if step > self.LIMIT:
                 text, outcome = "Reached the eight-step limit. Review the last result before starting a new task.", \
                     "partial"
+            elif missing and not (self.route and self.route["summary"]):
+                # Never repeat a model claim about an action that did not happen.
+                # Report only facts verified by this task's own tool results.
+                text = " ".join(self.facts) or "No file change was verified."
             elif self.route and self.route["summary"]:
                 path = self.route["steps"][0][1]["path"]
+                if path not in self.sources:
+                    # The source changed (e.g. an undo from another tab) or left the working set.
+                    raise ValueError("The text of " + path + " is no longer current. Start a new task to read it again.")
+                covered = self._covered(path)
                 one = re.search(r"in (?:one|a|1) sentence[.! ]*$", goal, re.I)
                 if one:
                     # A narrow summary needs only its approved source, not the
@@ -484,19 +550,22 @@ class LocalAgent:
                         "Source material:\n" + json.dumps(source, ensure_ascii=False)
                     )
                     text = self._infer(model, instruction, _object(answer=dict(type="string"))).get("answer")
-                    if not self._covered(path) and isinstance(text, str):
-                        text = "Partial file summary — " + text
                 else:
                     text = self._infer(model, info + "Summarize the text of " + json.dumps(path, ensure_ascii=False)
                                        + " from the working set in up to five sentences. If its label says "
                                        "partial, say that only the beginning was summarized.",
                                        _object(answer=dict(type="string"))).get("answer")
+                if not covered and isinstance(text, str) and text.strip():
+                    # Classify truncation ourselves; never rely on the model to admit it.
+                    text = ("Partial file summary — only the first " + str(self._cap()) + " of "
+                            + str(len(self.sources[path]["text"])) + " characters of " + path
+                            + " were read: " + text)
+                    outcome = "partial"
             else:
                 text = self._infer(model, info+"Summarize only the observed result in one short answer.",
                                    _object(answer=dict(type="string"))).get("answer")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("The local model did not return a summary.")
-            missing = self._missing(goal)
             if missing:
                 outcome = "partial"
             turn.update(phase="done", answer=(missing + text)[:2000], tool="", outcome=outcome)
@@ -614,13 +683,22 @@ class LocalAgent:
             elif action == "cancel":
                 self._reset()
             elif action == "next" and self.turn["phase"] == "result":
-                self.turn = self._propose(self.turn["goal"], self.turn["model"], self.turn["step"] + 1)
+                previous = self.turn
+                turn = self._propose(previous["goal"], previous["model"], previous["step"] + 1)
+                # Keep the latest edit's Undo across later steps, including the final summary,
+                # until another edit replaces it or the operator uses it.
+                if previous.get("undo") and not turn.get("undo"):
+                    turn["undo"] = previous["undo"]
+                self.turn = turn
             elif action == "approve" and self.turn["phase"] == "review":
                 turn = self.turn
                 # Burn approval before any side effect, including a failed OS call.
                 turn.update(id=uid(), phase="done", outcome="failed",
                             answer="Action did not complete. Verify its effect before retrying.")
                 name, args = turn["tool"], turn["arguments"]
+                if name.startswith("file_"):
+                    self.touched.update(v for k, v in args.items()
+                                        if k in ("path", "destination") and isinstance(v, str))
                 try:
                     snap = self._snapshot(name, args)
                     value = self.tools.call(name, args)
@@ -630,6 +708,8 @@ class LocalAgent:
                     self.trail.append(name)
                     problems, size = self._verify(name, args, snap) if snap else ([], 0)
                     self._track(name, args, value, not problems)
+                    if isinstance(value, dict) and isinstance(value.get("warning"), str):
+                        self.facts.append(value["warning"][:400])
                     if problems:
                         turn.update(result=value, answer=(
                             "The tool reported success, but the check of the actual files failed: "
