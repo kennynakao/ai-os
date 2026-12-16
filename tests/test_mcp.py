@@ -3,6 +3,7 @@ from contextlib import closing
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -66,6 +67,26 @@ class TestMCP(unittest.TestCase):
         self.assertFalse(wrote["result"]["isError"])
         self.assertEqual(json.loads(read["result"]["content"][0]["text"])["text"], "hi\nこんにちは")
         self.assertNotIn("こんにちは".encode(), child.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX launcher")
+    def test_launcher_from_another_directory_with_clean_stdout(self):
+        # Run from an empty environment checkout, never touch the operator's venv.
+        repo = Path(__file__).resolve().parents[1]
+        clone = self.root.parent / "working copy"
+        (clone / "scripts").mkdir(parents=True)
+        launcher = clone / "scripts" / "agent-mcp"
+        shutil.copy2(repo / "scripts" / "agent-mcp", launcher)
+        shutil.copytree(repo / "system", clone / "system", ignore=shutil.ignore_patterns("__pycache__"))
+        calls = hello() + [request(2, "tools/list")]
+        wire = "".join(json.dumps(v) + "\n" for v in calls).encode()
+        for _ in range(2):
+            response = subprocess.run([str(launcher), "--root", str(self.root)],
+                                      cwd=clone.parent, input=wire, capture_output=True,
+                                      timeout=20, check=True)
+            init, listing = map(json.loads, response.stdout.splitlines())
+            self.assertIn("serverInfo", init["result"])
+            self.assertEqual({t["name"] for t in listing["result"]["tools"]}, mcp.READ)
+        self.assertTrue((clone / ".venv/pyvenv.cfg").is_file())
 
     def test_no_privilege_upgrade_or_escape(self):
         req = [request(t, "tools/call", name=t, arguments={"path": "a", "text": "ok"})

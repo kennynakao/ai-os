@@ -1,0 +1,19 @@
+#!/bin/sh
+# Only MCP JSON lines may appear on stdout. Keep setup messages on stderr.
+set -eu
+unset CDPATH
+cd "$(dirname "$0")/.."
+if [ ! -x .venv/bin/python ] && [ ! -e .venv ] && [ ! -e PORTABLE.json ]; then
+    python3 -E -B -m venv --without-pip .venv >&2
+fi
+if [ -x .venv/bin/python ] && [ -f .venv/pyvenv.cfg ]; then
+    exec .venv/bin/python -E -B -m system.mcp_server "$@"
+fi
+# Use the existing companion's cache fallback on portable filesystems.
+exec python3 -E -B -c '
+import contextlib, os, sys
+from companion.aios import environment
+with contextlib.redirect_stdout(sys.stderr):
+    interpreter = str(environment())
+os.execv(interpreter, [interpreter, "-E", "-B", "-m", "system.mcp_server", *sys.argv[1:]])
+' "$@"
