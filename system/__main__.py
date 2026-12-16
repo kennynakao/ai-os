@@ -12,6 +12,7 @@ from . import __version__, helper_setup
 from .pqcrypto import CryptoError
 from .vault import VaultError
 from .engine import Engine, checked
+from .local_agent import LocalAgent
 from .handoff import Handoffs, MAX_WIRE_BYTES
 
 WEB = Path(__file__).resolve().parents[1] / "web"
@@ -20,6 +21,8 @@ STATIC = {
     "/monitor": "monitor.html",
     "/monitor.js": "monitor.js",
     "/monitor.css": "monitor.css",
+    "/agent.js": "agent.js",
+    "/agent.css": "agent.css",
     "/app.js": "app.js",
     "/workflows.js": "workflows.js",
     "/workflows.css": "workflows.css",
@@ -105,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size).decode("utf-8"))
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object.")
+            if path.startswith("/api/agent/"):
+                return self.send(self.server.agent.change(path[11:], body))
             if path == "/api/handoff":
                 return self.send({"id": self.server.handoffs.put(body)})
             if path == "/api/handoff/take":
@@ -137,12 +142,15 @@ class WorkspaceServer(ThreadingHTTPServer):
     def service_actions(self):
         # Drop abandoned selections on the server poll even if no tab opens.
         self.handoffs.expire()
+        if hasattr(self, "agent"):
+            self.agent.expire()
 
 
 def serve(port, home):
     server = WorkspaceServer(port)
     server.engine = Engine(home)
     server.helper = helper_setup.start()
+    server.agent = LocalAgent(server.engine, server.helper)
     print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
     try:
         server.engine.workflows.start()
@@ -151,6 +159,7 @@ def serve(port, home):
         pass
     finally:
         server.helper.close()
+        server.agent.close()
         server.engine.workflows.close()
         server.server_close()
 

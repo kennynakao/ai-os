@@ -8,11 +8,11 @@ Type=simple
 WorkingDirectory=/opt/ai-os
 ExecStart=/opt/ai-os/.venv/bin/python -B -m system --port 8765
 Environment=AIOS_HOME=/var/lib/ai-os HOME=/var/lib/ai-os PYTHONUNBUFFERED=1
-Environment=AIOS_KEY_DIR=/var/lib/ai-os-keys/keys
+Environment=AIOS_KEY_DIR=/var/lib/ai-os-keys/keys AIOS_AGENT_ROOT=/var/lib/ai-os-agent/files
 EnvironmentFile=-/etc/ai-os.env
 DynamicUser=yes
 User=ai-os
-StateDirectory=ai-os ai-os-keys
+StateDirectory=ai-os ai-os-keys ai-os-agent
 StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
