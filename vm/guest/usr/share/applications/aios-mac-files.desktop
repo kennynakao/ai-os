@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mac Files
+Comment=Find and copy files from a folder shared by your Mac
+Icon=/usr/share/ai-os/icons/files.svg
+Exec=xfce4-terminal --title="Mac Files" --execute /usr/local/bin/ai-mac-files browse
+Terminal=false
+Categories=Utility;
+Keywords=Mac;Transfer;Download;Share;Import;Files;
+StartupNotify=false

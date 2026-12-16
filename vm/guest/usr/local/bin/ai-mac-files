@@ -1,0 +1,227 @@
+#!/usr/bin/python3 -IB
+"""Read-only Mac file imports for the AI OS Linux desktop."""
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import sys
+import time
+import unicodedata
+from urllib.parse import quote, unquote
+
+LIMIT = 1024**3
+DEST = Path("Downloads/From Mac")
+ERRORS = (OSError, HTTPException, ValueError, KeyError, TypeError)
+
+
+def boot_token(cmdline):
+    match = re.search(r"(?:^|\s)aios\.files=([a-f0-9]{64})(?=\s|$)", cmdline)
+    return match[1] if match else None
+
+
+def clean(text):
+    """Do not print control sequences from a shared folder to the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+@contextmanager
+def request(token, route, payload=None):
+    # QEMU's local gateway. No proxies, redirects or browser session.
+    conn = HTTPConnection("10.0.2.2", 8790, timeout=45)
+    headers = {"Host": "127.0.0.1:8790", "X-AIOS-Files": token}
+    try:
+        if payload is None:
+            conn.request("GET", "/transfer/" + route, headers=headers)
+        else:
+            headers["Content-Type"] = "application/json"
+            conn.request("POST", "/transfer/" + route, json.dumps(payload).encode(), headers)
+        with conn.getresponse() as response:
+            if response.status != 200:
+                message = json.loads(response.read(4096))
+                raise ValueError(clean(message["error"]))
+            yield response
+    finally:
+        conn.close()
+
+
+@contextmanager
+def destination():
+    # Hold the actual directory open across the copy, including the final link.
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    folder = os.open(Path.home(), flags)
+    try:
+        for part in DEST.parts:
+            try:
+                os.mkdir(part, mode=0o700, dir_fd=folder)
+            except FileExistsError:
+                pass
+            child = os.open(part, flags, dir_fd=folder)
+            os.close(folder)
+            folder = child
+        yield folder
+    finally:
+        os.close(folder)
+
+
+def save(response, name, size, digest):
+    if (not name or name in (".", "..") or "/" in name or "\\" in name
+            or any(unicodedata.category(c) in ("Cc", "Cs", "Cf") for c in name)
+            or len(name.encode()) > 255):
+        raise ValueError("Unsupported filename")
+    if not 0 <= size <= LIMIT:
+        raise ValueError("File exceeds the 1 GiB limit")
+    with destination() as folder:
+        free = os.fstatvfs(folder)
+        if free.f_bavail * free.f_frsize < size + 64 * 1024**2:
+            raise ValueError("Insufficient space on the Linux disk")
+        temp = ".partial-" + secrets.token_hex(16)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+        try:
+            checksum = hashlib.sha256()
+            with os.fdopen(fd, "wb") as out:
+                left = size
+                while left:
+                    chunk = response.read(min(262144, left))
+                    if not chunk:
+                        raise ValueError("Transfer ended early")
+                    checksum.update(chunk)
+                    out.write(chunk)
+                    left -= len(chunk)
+                if digest is not None and checksum.hexdigest() != digest:
+                    raise ValueError("File checksum mismatch")
+                out.flush()
+                os.fsync(out.fileno())
+            # An exclusive hard link publishes a complete file without ever
+            # replacing a previous copy, directory or symlink.
+            stem, ext = os.path.splitext(name)
+            for number in range(1, 1001):
+                suffix = "" if number == 1 else f" ({number})"
+                if len((suffix + ext).encode()) >= 255:
+                    stem, ext = name, ""
+                budget = 255 - len((suffix + ext).encode())
+                candidate = stem.encode()[:budget].decode(errors="ignore") + suffix + ext
+                try:
+                    os.link(temp, candidate, src_dir_fd=folder, dst_dir_fd=folder,
+                            follow_symlinks=False)
+                    return candidate
+                except FileExistsError:
+                    continue
+            raise ValueError("Too many copies with the same name")
+        finally:
+            os.unlink(temp, dir_fd=folder)
+
+
+def get(token, file_id, queued=None):
+    if not re.fullmatch("[a-f0-9]{32}", file_id):
+        raise ValueError("Use a file ID from ai-mac-files find")
+    with request(token, "data/" + file_id) as response:
+        size = int(response.headers["Content-Length"])
+        digest = response.headers.get("X-AIOS-SHA256")
+        if queued is not None:
+            if size != queued["size"] or not digest or digest != queued["sha256"]:
+                raise ValueError("Unexpected size or checksum")
+            name = queued["name"]
+        else:
+            name = unquote(response.headers["X-AIOS-Name"], errors="strict")
+        return save(response, name, size, digest)
+
+
+def receive(token):
+    """Long poll until logout. Keep a receipt if an acknowledgement is lost."""
+    receipt = None
+    while True:
+        try:
+            with request(token, "inbox") as response:
+                item = json.loads(response.read(8192))["file"]
+            if not item:
+                continue
+            if not receipt or item["id"] != receipt["id"]:
+                try:
+                    name = get(token, item["id"], item)
+                    receipt = {"id": item["id"], "ok": True, "name": name}
+                except ERRORS as error:
+                    receipt = {"id": item["id"], "ok": False, "error": clean(error)[:160]}
+            with request(token, "ack", receipt) as response:
+                response.read(4096)
+        except ERRORS:
+            # The guest may start before the network is ready.
+            time.sleep(3)
+
+
+def find(token, query, numbered=False):
+    with request(token, "search?q=" + quote(query, safe="")) as response:
+        data = json.loads(response.read(4 * 1024**2))
+    if not data["folder"]:
+        print("Choose a folder to share in the Mac desktop viewer first.")
+        return []
+    print("Shared folder •", clean(data["folder"]))
+    files = data["files"]
+    for i, item in enumerate(files, 1):
+        label = f"{i:>3}" if numbered else clean(item["id"])
+        print(f"{label}   {clean(item['path'])}   ({int(item['size']):,} bytes)")
+    if not files:
+        print("No matches.")
+    if data.get("truncated"):
+        print("Showing partial results. Try a more specific name.")
+    return files
+
+
+def browse(token):
+    print("Mac Files  ·  Copies go to ~/Downloads/From Mac")
+    while True:
+        query = input("\nSearch by filename, or press Enter to close  › ").strip()
+        if not query:
+            return
+        try:
+            files = find(token, query, numbered=True)
+            while files:
+                choice = input("File number to copy, or Enter to search again  › ").strip()
+                if not choice:
+                    break
+                if not choice.isdecimal() or not 1 <= int(choice) <= len(files):
+                    print("Choose a number from the list.")
+                    continue
+                print("Saved", get(token, files[int(choice) - 1]["id"]))
+        except ERRORS as error:
+            print(clean(error))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest="action")
+    actions.add_parser("find", help="Search shared filenames").add_argument("query")
+    actions.add_parser("get", help="Copy a file into Linux").add_argument("id")
+    actions.add_parser("browse", help="Find files interactively")
+    parser.add_argument("--receive", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    token = boot_token(Path("/proc/cmdline").read_text())
+    if not token:
+        print("File sharing is unavailable in this session. Launch Desktop.command on the Mac.")
+        if args.action == "browse":
+            input("Press Enter to close.")
+        return 1
+    if args.receive:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        receive(token)
+    elif args.action == "find":
+        find(token, args.query)
+    elif args.action == "get":
+        print(Path.home() / DEST / get(token, args.id))
+    else:
+        browse(token)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (KeyboardInterrupt, EOFError):
+        pass
+    except ERRORS as exc:
+        sys.exit(clean(exc))

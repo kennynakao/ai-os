@@ -4,6 +4,10 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
+## Mac files in Linux
+
+Use **Open Existing VM.command** for an installed AI OS disk or **Desktop.command** for a fresh one. Drop files from Finder onto the browser desktop. Find copies under **Downloads → From Mac**. For filename search inside the VM, choose **File transfer → Share a folder** and open **Mac Files** in Linux. See the [transfer guide](docs/mac-files.md).
+
 ## Ask AI OS from the desktop
 
 On the [Linux Xfce desktop](docs/desktop-actions.md), highlight a paragraph and press **Ctrl+Alt+A**. In Files, right-click one to four text documents and choose **Ask AI OS**. On a [Mac](docs/mac-actions.md), drop files onto the rebuilt **AI OS.app**, or choose **Ask AI OS about copied text** from its menu. The Mac and Linux workspaces are independent. These features are in the 0.7 source build.

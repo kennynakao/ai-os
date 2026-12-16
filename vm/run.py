@@ -2,6 +2,7 @@
 """Boot the AI OS Linux desktop and expose its display on this Mac only."""
 
 import argparse
+import contextlib
 import fcntl
 import os
 import re
@@ -21,6 +22,7 @@ if __name__ == "__main__":
     # Also support direct invocation on a read-only drive without python -B.
     sys.dont_write_bytecode = True
 
+import filebridge
 import kernel
 import machine
 import viewer
@@ -34,7 +36,7 @@ BOOT_FILES = ("vmlinuz-virt", "modloop-virt", "initramfs-virt")
 
 
 def command(host_model, relay_token=None, profile=None, display="compact", usb=False, ram=2048,
-            window=False, *, disk=None, power="shutdown", rfb_port=5905):
+            window=False, *, disk=None, power="shutdown", rfb_port=5905, files_token=None):
     disk = disk or kernel.workspace()
     disk_format = disk.suffix[1:]
     chrome = []
@@ -51,6 +53,8 @@ def command(host_model, relay_token=None, profile=None, display="compact", usb=F
     append = "console=tty0 console=ttyAMA0 rdinit=/aios-init loglevel=4 panic=1"
     if usb:
         append += " aios.swcursor=1"
+    if files_token:
+        append += f" aios.files={files_token}"
     if host_model:
         append += " aios.hostmodel=1"
         if relay_token:
@@ -236,7 +240,17 @@ def launch(args, disk, exe, scratch):
     rfb_port = display_port()
     if rfb_port != 5905:
         print(f"Using local display port {rfb_port}. The usual port is busy.")
-    with viewer.ThreadingHTTPServer((viewer.HOST, 8790), viewer.Viewer) as server:
+    with contextlib.ExitStack() as stack:
+        server = stack.enter_context(viewer.ThreadingHTTPServer((viewer.HOST, 8790), viewer.Viewer))
+        server.transfers = None
+        if not args.test and not args.no_file_transfer:
+            try:
+                server.transfers = stack.enter_context(contextlib.closing(
+                    filebridge.Transfers(scratch, args.share_mac)))
+            except (OSError, filebridge.Problem) as exc:
+                raise SystemExit(f"Cannot share the selected folder: {exc}")
+            if server.transfers.folder:
+                print(f"Linux can search and copy files under {server.transfers.folder} until revoked.")
         server.rfb_port = rfb_port
         server.display_info = f"{backend} | {width}x{height}"
         server.stage = "Starting the Linux kernel…"
@@ -256,7 +270,8 @@ def launch(args, disk, exe, scratch):
         started = time.monotonic()
         with subprocess.Popen(
             command(host_model, server.relay_token, profile, args.display, args.usb, ram,
-                    args.window, disk=disk, power=power, rfb_port=rfb_port),
+                    args.window, disk=disk, power=power, rfb_port=rfb_port,
+                    files_token=server.transfers.token if server.transfers else None),
             cwd=disk.parent,
             start_new_session=True,
             stdin=subprocess.PIPE,
@@ -294,11 +309,36 @@ def launch(args, disk, exe, scratch):
                 server.shutdown()
 
 
+def installed_runtime(folder):
+    """Use the chosen installation for binaries and persistence, keeping this checkout's code."""
+    global VM, QEMU, EXE
+    folder = folder.expanduser().resolve(strict=True)
+    runtime = folder / ".runtime"
+    disk = kernel.workspace(runtime / "alpine")
+    required = [folder / "Desktop.command", disk, disk.parent / "guest-ready",
+                disk.parent / "machine.lock", runtime / "qemu/bin/qemu-system-aarch64",
+                runtime / "remote/novnc.js", *(disk.parent / "boot" / item for item in BOOT_FILES)]
+    for item in required:
+        if not item.is_file():
+            raise SystemExit(f"Choose an installed AI OS desktop. Missing {item}")
+    VM = kernel.VM = disk.parent
+    kernel.BOOT = VM / "boot"
+    QEMU = runtime / "qemu"
+    EXE = QEMU / "bin/qemu-system-aarch64"
+    viewer.RUNTIME = runtime / "remote"
+    for route, (path, mime) in list(viewer.FILES.items()):
+        if route.startswith("/novnc"):
+            viewer.FILES[route] = viewer.RUNTIME / path.name, mime
+    return folder
+
+
 def main():
     os.umask(0o077)
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--test", action="store_true",
                      help="Boot a disposable copy of the installed VM without starting host models")
+    cli.add_argument("--installed", type=Path, metavar="AI_OS_FOLDER",
+                     help="Use an existing trusted AI OS runtime and disk with this desktop build")
     cli.add_argument("--test-drive", type=Path, metavar="AI_OS_FOLDER",
                      help="Test this checkout against an installed portable AI OS disk, read-only")
     cli.add_argument("--window", action="store_true", help="Use a direct Mac display window")
@@ -306,6 +346,11 @@ def main():
     cli.add_argument(
         "--prepare", action="store_true", help="Prepare boot files without starting the VM"
     )
+    files = cli.add_mutually_exclusive_group()
+    files.add_argument("--share-mac", type=Path, metavar="FOLDER",
+                       help="Allow the guest to search and read a specific folder for this boot")
+    files.add_argument("--no-file-transfer", action="store_true",
+                       help="Disable Mac file drops, search and imports for this boot")
     cli.add_argument("--no-host-model", action="store_true", help="Skip the local Ollama relay")
     cli.add_argument("--accel", choices=["auto", "hvf", "tcg"], default="auto",
                      help="Try Apple hardware acceleration first, require it, or use software")
@@ -317,6 +362,9 @@ def main():
     memory.add_argument("--roomy", action="store_true",
                      help="Give larger apps 2.5 GiB and three hardware vCPUs")
     args = cli.parse_args()
+    if args.installed and args.test_drive:
+        cli.error("Choose one installation.")
+    install = installed_runtime(args.installed) if args.installed else ROOT
     args.disk_directory = VM
     if args.test_drive is not None:
         folder = args.test_drive.expanduser().resolve()
@@ -326,6 +374,8 @@ def main():
             cli.error("Select the portable AI OS folder containing PORTABLE.json.")
         if not (args.disk_directory / "machine.lock").is_file():
             cli.error("The portable installation has no machine.lock. Open its desktop once first.")
+    if args.test and args.share_mac:
+        cli.error("Disposable test desktops do not accept shared Mac folders.")
     base = kernel.workspace(args.disk_directory)  # Validate before creating anything.
     if not args.test:
         VM.mkdir(parents=True, exist_ok=True)
@@ -346,11 +396,17 @@ def main():
                 if not args.no_browser and not args.prepare and not args.window:
                     webbrowser.open(URL)
                 return
-            disk, exe = prepare_test(scratch, base) if args.test else setup()
+            if args.test:
+                disk, exe = prepare_test(scratch, base)
+            elif args.installed:
+                kernel.build(False)
+                disk, exe = base, EXE
+            else:
+                disk, exe = setup()
             if args.prepare:
                 return
-            if not args.test and not args.no_host_model and (ROOT / ".runtime/ollama/ollama").is_file():
-                subprocess.run([str(ROOT / "scripts/local-ollama.sh"), "start"], cwd=ROOT)
+            if not args.test and not args.no_host_model and (install / ".runtime/ollama/ollama").is_file():
+                subprocess.run([str(install / "scripts/local-ollama.sh"), "start"], cwd=install)
             launch(args, disk, exe, scratch)
 
 

@@ -1,4 +1,8 @@
 #!/bin/sh
+case ":$PATH:" in
+    *:/usr/local/bin:*) ;;
+    *) export PATH="/usr/local/bin:$PATH" ;;
+esac
 export DISPLAY=:0 XAUTHORITY="$HOME/.Xauthority"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)" XDG_SESSION_TYPE=x11
 export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_DESKTOP=xfce
@@ -22,10 +26,19 @@ if grep -qw 'aios.hostmodel=1' /proc/cmdline; then
     nice -n 5 /usr/local/bin/ai-model-relay >"$HOME/model-relay.log" 2>&1 &
     relay=$!
 fi
+receiver=
+if grep -Eq '(^| )aios[.]files=[a-f0-9]{64}( |$)' /proc/cmdline; then
+    nice -n 5 /usr/local/bin/ai-mac-files --receive </dev/null &
+    receiver=$!
+fi
 cd /opt/ai-os
 AIOS_GUEST=1 nice -n 5 .venv/bin/python -B -m system --port 8765 >"$HOME/ai-os.log" 2>&1 &
 server=$!
 cd "$HOME"
 dbus-run-session -- xfce4-session
+if [ -n "$receiver" ]; then
+    kill "$receiver" 2>/dev/null || :
+    wait "$receiver" 2>/dev/null || :
+fi
 kill "$server" 2>/dev/null || :
 [ -z "${relay:-}" ] || kill "$relay" 2>/dev/null || :

@@ -26,6 +26,10 @@ Both modes use two hardware vCPUs by default. More guest memory gives Chromium r
 
 The viewer releases its display stream after ten seconds in a hidden tab and reconnects on return. Linux applications keep running. Close the tab to avoid encoding a second view when using the direct Mac window. The guest uses virtio pointer and keyboard input. After login the standard VM session keeps Files and app search ready. These two background processes trade a little memory for quicker repeat launches. Disable **Keep Files ready** or **Keep app search ready** in Xfce's **Session and Startup → Application Autostart** to reclaim that memory at the next login. The startup screen reports boot milestones and package counts.
 
+## Bring files into Linux
+
+Drop files from Finder on the browser desktop. The viewer shows when Linux has saved each copy in **Downloads → From Mac**. Use **File transfer → Share a folder** to enable read-only search from **Mac Files** in Linux. [Details, permissions and command-line use](mac-files.md)
+
 ## Using the desktop
 
 - Use the dock to open Chat, Google Chrome (or Chromium), Files, Terminal, the text editor, Settings and the application finder. Open the small control handle on the right edge to search apps, launch Chat, Browser, Files or Terminal, switch windows, resize the display or reconnect. Open **Applications → System → AI OS Device Monitor** to watch local model runs. Other launchers include Models, Activity, Data map and AI OS Settings.

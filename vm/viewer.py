@@ -13,6 +13,8 @@ import socket
 import struct
 import threading
 
+import filebridge
+
 HERE = Path(__file__).resolve().parent
 RUNTIME = HERE.parent / ".runtime" / "remote"
 HOST = "127.0.0.1"
@@ -26,6 +28,7 @@ FILES = {
         HERE.parent / "desktop/overlay/usr/share/ai-os/backgrounds/sundown.jpg", "image/jpeg"
     ),
     "/viewer.css": (HERE / "viewer.css", "text/css"),
+    "/transfers.js": (HERE / "transfers.js", "text/javascript"),
     "/viewer.js": (HERE / "viewer.js", "text/javascript"),
     "/novnc.js": (RUNTIME / "novnc.js", "text/javascript"),
     "/novnc-LICENSE.txt": (RUNTIME / "novnc-LICENSE.txt", "text/plain"),
@@ -127,7 +130,15 @@ class Viewer(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_POST(self):
+        if self.path.startswith("/transfer/"):
+            return filebridge.handle(self)
+        self.close_connection = True
+        self.send_error(404)
+
     def do_GET(self):
+        if self.path.startswith("/transfer/"):
+            return filebridge.handle(self)
         self.close_connection = True
         port = self.server.server_port
         host = self.headers.get("Host")

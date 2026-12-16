@@ -9,6 +9,7 @@
     <link href="/viewer.css" rel="stylesheet" />
     <script defer src="/novnc.js"></script>
     <script defer src="/viewer.js"></script>
+    <script defer src="/transfers.js"></script>
   </head>
   <body>
     <main id="screen" aria-label="Virtual Linux desktop"></main>
@@ -70,6 +71,12 @@
             </svg>
             Files <kbd>Super + E</kbd>
           </button>
+          <button id="transfer-open" aria-haspopup="dialog" aria-controls="transfers" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+            </svg>
+            File transfer <kbd id="transfer-indicator">From Mac</kbd>
+          </button>
           <button id="terminal" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <rect x="2.5" y="4" width="19" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" />
@@ -103,6 +110,50 @@
           </button>
         </section>
       </div>
+      <dialog id="transfers" aria-labelledby="transfer-title">
+        <header>
+          <h1 id="transfer-title">Copy to Linux</h1>
+          <button id="transfer-close" aria-label="Close file transfer" title="Close file transfer (Esc)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+          </button>
+        </header>
+        <p id="transfer-destination">Downloads / From Mac</p>
+        <p id="transfer-message" role="status"></p>
+        <div id="transfer-content" hidden>
+          <button id="transfer-pick" autofocus>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+            </svg>
+            <span>Choose files or drop them here</span>
+            <small>1 GiB per file · 2 GiB in queue</small>
+          </button>
+          <input id="transfer-input" type="file" aria-label="Mac files" multiple hidden />
+          <p class="transfer-note">Originals stay on your Mac. Linux keeps both copies if a name is taken.</p>
+          <section id="transfer-history" aria-labelledby="transfer-activity" hidden>
+            <h2 id="transfer-activity">Activity</h2>
+            <ul id="transfer-jobs" aria-live="polite" aria-relevant="additions text"></ul>
+          </section>
+          <section id="transfer-share" aria-labelledby="transfer-heading">
+            <h2 id="transfer-heading">Mac folder access</h2>
+            <p class="transfer-note" id="transfer-permission">Linux apps can search and copy files in the folder you share, including subfolders. Access is read-only until you stop sharing or shut down Linux.</p>
+            <button id="transfer-choose" aria-describedby="transfer-permission">Share a folder…</button>
+            <p class="transfer-note" id="transfer-manual" hidden>Start the VM with <code>./Desktop.command --share-mac /path/to/folder</code> to share a folder.</p>
+            <div id="transfer-grant" hidden>
+              <div id="transfer-current">
+                <bdi id="transfer-folder"></bdi>
+                <button id="transfer-revoke">Stop sharing</button>
+              </div>
+              <form id="transfer-search">
+                <input id="transfer-query" type="search" aria-label="Search the shared folder by filename" maxlength="128" placeholder="Search by filename" required />
+                <button>Find</button>
+              </form>
+              <p class="transfer-note" id="transfer-count" role="status"></p>
+              <ul id="transfer-results"></ul>
+            </div>
+          </section>
+        </div>
+      </dialog>
     </aside>
+    <div id="transfer-overlay" hidden>Drop to copy into Linux</div>
   </body>
 </html>

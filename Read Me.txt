@@ -1,5 +1,13 @@
 AI OS    /    Mac and Linux
 
+Existing VM owners
+Stop the old VM first. Double-click Open Existing VM.command here, then
+select your original trusted AI OS folder. This uses the same Linux disk.
+
+Drop files from Finder onto the Linux browser desktop. Look in Downloads
+→ From Mac. Open File transfer → Share a folder for optional read access,
+then Mac Files in Linux to search. See docs/mac-files.md for details.
+
 Start.command            Open the fastest local chat in Chrome using Python.
 Monitor.command          See local model speed, memory and total tokens.
 Window.command           Run the Linux desktop in a Mac window.
