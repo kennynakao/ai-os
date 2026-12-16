@@ -303,7 +303,7 @@ function updateComposer() {
       btn('orphan-discard','',icon('trash') + 'Discard','chip'));
   }
   if (unsure && !locked) {
-    groups.push('<small>No confirmation received. Check before sending again.</small>' +
+    groups.push('<small role="status">Your message may have been sent. Check before sending again.</small>' +
       btn('check-status','',icon('refresh') + 'Check status','border'));
   }
   if (task) {

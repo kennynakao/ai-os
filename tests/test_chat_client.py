@@ -21,7 +21,8 @@ class ChatClientTests(unittest.TestCase):
     def test_draft_and_navigation_races(self):
         cases = ("inactiveDeletion", "multipleDeletions", "lostReceiptDraft", "lateMove",
                  "lateFile", "lateModel", "pendingControls", "stopControls",
-                 "failedSyncAfterDelete", "visibleTurn", "cloudStatus", "uploadOverflow",
+                 "failedSyncAfterDelete", "fileDeleteDuringDraft", "lateDeleteDialog",
+                 "deletedEvents", "visibleTurn", "cloudStatus", "uploadOverflow",
                  "replacedDuringUpload", "editedWhileUncertain", "staleFollowUp", "retryAfterAdvance")
         for case in cases:
             with self.subTest(case=case):
@@ -519,7 +520,10 @@ const cases = {
     type('unsent A');
     await syncNow(full([B]), []);
     await jump(B, full([B]));
+    run("toast('Old message')");
     await noReceipt();
+    assert.equal(elements.message.hidden, true, 'A floating warning covers Check status on phones');
+    assert.match(elements.extras.innerHTML, /role="status"[^>]*>[^<]*may have been sent/);
     assert.match(elements.extras.innerHTML, /check-status/);
     assert.match(elements.extras.innerHTML, /orphan-move/);
   },
@@ -531,6 +535,53 @@ const cases = {
     await syncNow(full([B]), [{...turnB, status: 'running'}]);
     assert.match(elements.extras.innerHTML, /data-act="stop"/);
     assert.match(elements.extras.innerHTML, /orphan-move/);
+  },
+  async fileDeleteDuringDraft() {
+    await jump(A);
+    type('Use the attached notes');
+    await run(`action("usefile","${id1}")`);
+    const del = run(`action("delete-file","${id1}")`);
+    await flush();
+    reply(take('delete'), {});
+    await flush();
+    take('sync').reject(Error('network lost'));
+    await del.catch(() => {});
+    assert.equal(run('state.files.length'), 0);
+    assert.deepEqual(Array.from(run('attached')), [id1]);
+    assert.equal(elements.send.disabled, true);
+    assert.match(elements.attached.innerHTML, /a.txt.*Unavailable/);
+    assert.equal(elements.prompt.value, 'Use the attached notes');
+    await syncNow(base(), [turnA]);
+    await submit();
+    assert.equal(open('submit').length, 0);
+    await run(`action("detach","${id1}")`);
+    assert.equal(elements.send.disabled, false);
+  },
+  async lateDeleteDialog() {
+    await jump(A);
+    run('modal("File details", "Old")');
+    const del = run(`action("delete-file","${id1}")`);
+    await flush();
+    run('close(); modal("Context", "New edits")');
+    reply(take('delete'), {});
+    await sync(base(), [turnA]);
+    await del;
+    assert.equal(elements.modal.open, true);
+    assert.match(elements.inside.innerHTML, /New edits/);
+  },
+  async deletedEvents() {
+    await jump(A);
+    const snapshot = full();
+    snapshot.jobs = [{...turnA, kind:'chat', chat:A}, {...turnB, kind:'chat', chat:B}];
+    snapshot.events = [{job:turnA.id, label:'deleted'}, {job:turnB.id, label:'kept'}];
+    await syncNow(snapshot, [turnA]);
+    const del = run(`action("delete-chat","${A}")`);
+    await flush();
+    reply(take('delete'), {});
+    await flush();
+    take('sync').reject(Error('network lost'));
+    await del.catch(() => {});
+    assert.deepEqual(Array.from(run('state.events'), e => e.label), ['kept']);
   },
   async failedSyncAfterDelete() {
     await jump(A);

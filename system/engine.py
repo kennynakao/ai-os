@@ -417,6 +417,17 @@ class Engine:
                 ).fetchone()
                 if latest is None or latest["id"] != expected:
                     raise StaleTurn("This conversation changed or was deleted. Review the latest messages and try again.")
+            # The transcript overlays unsaved outcomes. Local inference reads
+            # committed history only. If settlement just failed again, do not
+            # send a follow-up without the reply its author is looking at.
+            if self._unsettled and any(
+                row[0] in self._unsettled for row in db.execute(
+                    "SELECT id FROM jobs WHERE chat=? AND kind='chat'", (chat,))
+            ):
+                raise ValueError(
+                    "The previous reply is still waiting to be saved. "
+                    "Check free disk space and try again."
+                )
             if any(w["chat"] == chat for w in self.active.values()):
                 raise ValueError("Finish or stop the previous turn first.")
             if len(self.active) >= 4:

@@ -134,6 +134,43 @@ class EngineFaultTests(Base):
                     self.assertEqual((row["status"], row["answer"]), ("done", "Reply"))
                     self.assertEqual(events.count("write"), 1)
 
+    def test_followup_waits_for_unsaved_answer_and_retries_once(self):
+        # Lose the final write and the next attempt to save it. A smaller
+        # submission would still fit on disk, but its history would be wrong.
+        first = dict(prompt="Find the issue", request_id=uid())
+        self.disk.fail_next(2)
+        ref = self.engine.submit(first)
+        self.assertEqual(self.engine.messages(ref["chat"])[0]["answer"], "Reply")
+        self.assertEqual(self.saved(ref["id"])[0]["status"], "running")
+        next_turn = dict(chat=ref["chat"], prompt="Continue", request_id=uid(),
+                         expected_last_turn=ref["id"])
+        self.disk.fail_next(1)
+        with self.assertRaisesRegex(ValueError, "previous reply"):
+            self.engine.submit(next_turn)
+        self.assertIsNone(self.engine.store.receipt(next_turn["request_id"]))
+        self.assertEqual(self.chat.call_count, 1)
+        self.assertEqual(len(self.engine.messages(ref["chat"])), 1)
+        self.disk.fail_next(1)
+        self.assertEqual(self.engine.submit(first), ref)  # A lost receipt is safe to replay.
+        self.assertEqual(self.chat.call_count, 1)
+        self.assertIn(ref["id"], self.engine._unsettled)
+        receipt = self.engine.submit(next_turn)
+        self.assertEqual(self.engine.submit(next_turn), receipt)
+        self.assertEqual(self.chat.call_count, 2)
+        messages = self.chat.call_args.args[1]
+        self.assertEqual([m["content"] for m in messages], ["Find the issue", "Reply", "Continue"])
+        self.assertEqual(self.engine._unsettled, {})
+
+    def test_unsaved_answer_does_not_block_other_chats(self):
+        self.disk.fail_next(2)
+        first = self.engine.submit({"prompt": "First"})
+        self.disk.fail_next(1)
+        second = self.engine.submit({"prompt": "Separate conversation"})
+        self.assertNotEqual(first["chat"], second["chat"])
+        self.assertEqual(self.chat.call_count, 2)
+        self.assertEqual(len(self.chat.call_args.args[1]), 1)
+        self.assertEqual(self.engine._unsettled, {})
+
     def test_thread_start_failure_releases_reservation(self):
         with patch.object(self.engine, "_start", side_effect=RuntimeError("can't start new thread")):
             with self.assertRaisesRegex(ValueError, "Could not start"):

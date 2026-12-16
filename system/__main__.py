@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from . import __version__, helper_setup, instance
 from .pqcrypto import CryptoError
 from .vault import VaultError
-from .engine import Engine, StaleTurn, checked
+from .engine import CLOSING, Engine, StaleTurn, checked
 from .local_agent import LocalAgent
 from .handoff import Handoffs, MAX_WIRE_BYTES
 
@@ -64,6 +64,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _stopping(self):
+        closing = getattr(self.server.engine, "closing", None)
+        return getattr(self.server, "stop_requested", False) or (
+            closing is not None and closing.is_set())
+
     def handle_request(self):
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
@@ -95,6 +100,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
         if self.headers.get("X-AIOS") != "workspace":
             return self.send({"error": "Use the local AI OS interface."}, 403)
+        if self._stopping():
+            return self.send({"error": CLOSING}, 503)
         app = self.server.engine
         if self.command == "GET":
             if path == "/api/monitor":
@@ -113,7 +120,14 @@ class Handler(BaseHTTPRequestHandler):
             limit = MAX_WIRE_BYTES if path in ("/api/handoff", "/api/upload-many") else 1_600_000
             if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError("Expected a small JSON request.")
-            body = json.loads(self.rfile.read(size).decode("utf-8"))
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError("The request was incomplete. Try again.")
+            body = json.loads(raw.decode("utf-8"))
+            # Reading the body can outlast the service's drain deadline.
+            # Recheck admission before dispatching to any workspace tool.
+            if self._stopping():
+                return self.send({"error": CLOSING}, 503)
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object.")
             if path.startswith("/api/agent/"):
@@ -332,6 +346,9 @@ def serve(port, home):
         try:
             if listener is not None:
                 _close("download listener", lambda: helper_setup.DOWNLOADS.unlisten(listener))
+            store = getattr(getattr(server, "engine", None), "store", None)
+            if store is not None:
+                _close("workspace", store.retire)
             _close("server", server.server_close)
         finally:
             try:

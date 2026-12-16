@@ -37,6 +37,51 @@ class VaultTests(unittest.TestCase):
                 for marker in [b"SQLite format 3", key.read_bytes(), *(m.encode() for m in markers)]:
                     self.assertFalse(marker in raw, f"Plaintext found in {path.name}")
 
+    def _interrupted(self):
+        store = Store(self.home)
+        store.upload("kept.txt", "committed")
+        # Simulate death after the staged file was synced but before rename.
+        # Suppress the cleanup that a normal exception would have run.
+        with patch("system.vault.os.replace", side_effect=OSError("interrupted")), \
+                patch("system.vault.os.unlink", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                store.upload("partial.txt", "unpublished")
+        staged, = self.home.glob(".saving-*")
+        return staged
+
+    def test_abandoned_snapshot_removed_only_after_successful_restore(self):
+        staged = self._interrupted()
+        live = self.db.read_bytes()
+        unrelated = self.home / ".saving-elsewhere"
+        unrelated.write_bytes(staged.read_bytes())
+        self.db.write_bytes(live[:-1])
+        with self.assertRaises(vault.pq.CryptoError):
+            Store(self.home)
+        self.assertTrue(staged.exists())
+        self.db.write_bytes(live)
+        self.assertEqual([r["name"] for r in Store(self.home).state()["files"]], ["kept.txt"])
+        self.assertFalse(staged.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(self.db.read_bytes(), live)
+
+    def test_unrelated_file_at_staging_path_is_not_replaced_or_removed(self):
+        staged = self._interrupted()
+        backup = self.home / "backup"
+        staged.rename(backup)
+        staged.symlink_to(backup)
+        Store(self.home).upload("second.txt", "new")
+        self.assertTrue(staged.is_symlink())
+        staged.unlink()
+        os.link(backup, staged)
+        Store(self.home).upload("third.txt", "new")
+        self.assertTrue(staged.samefile(backup))
+        staged.unlink()
+        staged.write_bytes(b"other file")
+        staged.chmod(0o600)
+        Store(self.home).upload("fourth.txt", "new")
+        self.assertEqual(staged.read_bytes(), b"other file")
+        self.assertEqual(len(Store(self.home).state()["files"]), 4)
+
     def test_history_files_context_and_search_after_restart(self):
         store, chat = Store(self.home), uid()
         note, title = "Internal timetable 週末", "Unannounced launch"

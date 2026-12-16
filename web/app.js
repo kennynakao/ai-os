@@ -148,7 +148,9 @@ function toast(text) {
   clearTimeout(notice);
   notice = setTimeout(() => ($('message').hidden = true), 4700);
 }
+let dialogVersion = 0;
 function modal(title, html) {
+  dialogVersion++;
   watch = '';
   consent = null;
   reviewTicket = 0;
@@ -936,13 +938,19 @@ async function action(a, id) {
       )
     )
       return;
-    if (users.length) {
-      const released = await api('workflow/release', { file_id: id });
-      if (released.committed) toast('A desktop action had already been sent and may still open.');
+    const deletingDialog = dialogVersion;
+    try {
+      if (users.length) {
+        const released = await api('workflow/release', { file_id: id });
+        if (released.committed) toast('A desktop action had already been sent and may still open.');
+      }
+      await api('delete', { kind, id });
+    } catch (err) {
+      if (dialogVersion === deletingDialog) throw err;
+      toast(err.message || 'Could not confirm deletion.');
+      return;
     }
-    await api('delete', { kind, id });
-    attached = attached.filter((f) => f !== id);
-    close();
+    if (dialogVersion === deletingDialog && $('modal').open) close();
     if (kind === 'chat') {
       rescueDraft(id);
       retryable.delete(id);
@@ -958,10 +966,19 @@ async function action(a, id) {
       // The server confirmed the delete. Drop it from this screen now, so a failed
       // refresh cannot leave the deleted conversation visible.
       if (Array.isArray(state.chats)) state.chats = state.chats.filter((item) => item.id !== id);
-      state.jobs = state.jobs.filter((job) => !(job.kind === 'chat' && job.chat === id));
-      render(true);
-    } else saveDraft();
-    await refresh(true);
+      const removed = new Set(state.jobs.filter((job) => job.kind === 'chat' && job.chat === id).map((job) => job.id));
+      state.jobs = state.jobs.filter((job) => !removed.has(job.id));
+      state.events = state.events.filter((event) => !removed.has(event.job));
+    } else {
+      // Keep the unavailable attachment in each draft until explicitly removed.
+      state.files = state.files.filter((file) => file.id !== id);
+    }
+    render();
+    try {
+      await refresh();
+    } catch {
+      toast('Deleted. Could not refresh the workspace.');
+    }
   }
 }
 const fail = (err) => {
@@ -1040,7 +1057,12 @@ async function deliver(key, checkOnly = false) {
       if (!res?.id || !res.chat) throw failure('No confirmation received.', true);
     } catch (err) {
       if (!err.uncertain) ops.delete(key);
-      else toast('No confirmation received. Your message may have been sent. Use Check status before sending again.');
+      else {
+        // The persistent inline status is next to its recovery button.
+        // A floating notice would cover the button on narrow screens.
+        clearTimeout(notice);
+        $('message').hidden = true;
+      }
       if (err.stale) {
         // Another window added a turn. Nothing was sent; keep the draft and show the latest.
         toast((err.message || 'This chat changed.') + ' Your draft was kept. Review the latest reply before sending.');

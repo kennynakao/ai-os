@@ -89,11 +89,24 @@ class Store:
         # Set when a committed snapshot could not be confirmed durable.
         self.warning = ""
         self._batch = threading.local()
+        self._retired = threading.Event()
         # Callables (kind, key) that may raise ValueError to refuse a deletion,
         # e.g. while a paused workflow run will still read the file.
         self.delete_guards = []
         with self.connect() as db:
             db.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('running','approval','queued','stopping')")
+
+    def retire(self):
+        """Fence off this service's store before releasing the workspace lease.
+
+        A worker can outlive the shutdown deadline. Its late callbacks must
+        never update a new service's recovered activity or settings.
+        """
+        self._retired.set()
+
+    def _check_session(self):
+        if self._retired.is_set():
+            raise vault.VaultError("This workspace session has ended.")
 
     def _report(self, message):
         self.warning = message or ""
@@ -108,6 +121,7 @@ class Store:
         explicit BEGIN inside a batch, and never wait on another thread's store
         access while holding one.
         """
+        self._check_session()
         outer = getattr(self._batch, "db", None)
         if outer is not None:
             try:
@@ -117,6 +131,8 @@ class Store:
                 raise
             return
         with vault.transaction(self.db, SCHEMA, report=self._report) as con:
+            # Retirement may have happened while waiting for the vault lock.
+            self._check_session()
             changes = con.total_changes
             self._batch.db, self._batch.failed = con, False
             try:
@@ -125,6 +141,10 @@ class Store:
                 self._batch.db = None
             if self._batch.failed:
                 raise vault.VaultError("A grouped change failed. Nothing from it was saved.")
+            # Raising inside the transaction discards the in-memory changes.
+            # A publication already past this check still holds the file lock
+            # until it finishes, before the successor can open its snapshot.
+            self._check_session()
             changed = con.total_changes != changes
         if changed:
             self.revision = uid()
@@ -451,19 +471,22 @@ class Store:
             prefs = self._prefs(db)
             # The activity feed is bounded. History includes every conversation,
             # even when later messages have pushed its first turn out of that feed.
+            # The newest turn sets both the position and display timestamp.
+            # Using max(updated) would keep a pre-resume clock reading forever.
             chats = [
                 dict(row, pinned=bool(row["pinned"]))
                 for row in db.execute("""
                     WITH threads AS (
-                        SELECT chat AS id, max(updated) AS updated, count(*) AS count
+                        SELECT chat AS id, max(rowid) AS latest, count(*) AS count
                         FROM jobs WHERE kind='chat' GROUP BY chat
                     )
                     SELECT t.id, coalesce(nullif(p.title, ''), (
                         SELECT substr(question,1,100) FROM jobs
                         WHERE chat=t.id AND kind='chat' ORDER BY rowid LIMIT 1
-                    )) AS title, t.updated, coalesce(p.pinned,0) AS pinned, t.count
-                    FROM threads t LEFT JOIN chat_prefs p ON p.chat=t.id
-                    ORDER BY pinned DESC, t.updated DESC, t.id
+                    )) AS title, j.updated, coalesce(p.pinned,0) AS pinned, t.count
+                    FROM threads t JOIN jobs j ON j.rowid=t.latest
+                    LEFT JOIN chat_prefs p ON p.chat=t.id
+                    ORDER BY pinned DESC, t.latest DESC
                 """)
             ]
             # size is UTF-8 bytes. chars counts code points, as the router's
@@ -471,7 +494,7 @@ class Store:
             files = [
                 dict(row)
                 for row in db.execute("""SELECT id,name,size,length(content) AS chars,
-                       created FROM files ORDER BY created DESC""")
+                       created FROM files ORDER BY rowid DESC""")
             ]
             # Keep Stop and progress available for older work even after a
             # burst of new jobs. Cloud approvals have a separate review list.

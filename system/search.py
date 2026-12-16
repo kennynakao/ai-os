@@ -93,8 +93,16 @@ def find_matches(db, query):
     # Reserve half the palette for each source when possible. An empty or
     # short category frees the remaining slots for the other.
     half = LIMIT // 2
-    chosen = files[:max(half, LIMIT - len(chats))] + chats[:max(half, LIMIT - len(files))]
-    chosen.sort(key=lambda item: item[:2], reverse=True)
+    # Keep insertion order within each source and rank, even when the guest
+    # clock moves backwards. Only compare timestamps across the two lists.
+    file_count = max(half, LIMIT - len(chats))
+    chat_count = max(half, LIMIT - len(files))
+    files, chats = files[:file_count], chats[:chat_count]
+    chosen = []
+    while files and chats:
+        newer = files if files[0][:2] >= chats[0][:2] else chats
+        chosen.append(newer.pop(0))
+    chosen.extend(files or chats)
     matches = []
     for _, _, result in chosen:
         if result["kind"] == "chat":

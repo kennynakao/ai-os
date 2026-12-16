@@ -311,9 +311,9 @@ class Workflows:
         active = "status IN ('queued','retry','running','approval')" + (
             " OR id IN (" + ",".join("?" for _ in live) + ")" if live else "")
         runs = [dict(r) for r in db.execute(
-            "SELECT * FROM workflow_runs WHERE " + active + " ORDER BY created DESC", live)]
+            "SELECT * FROM workflow_runs WHERE " + active + " ORDER BY created DESC, rowid DESC", live)]
         runs += [dict(r) for r in db.execute(
-            "SELECT * FROM workflow_runs WHERE NOT (" + active + ") ORDER BY created DESC LIMIT ?",
+            "SELECT * FROM workflow_runs WHERE NOT (" + active + ") ORDER BY rowid DESC LIMIT ?",
             live + [RECENT])]
         for row in runs:
             pending = self._pending.get(row["id"])
@@ -776,9 +776,11 @@ class Workflows:
             added = db.execute("INSERT OR IGNORE INTO workflow_runs VALUES(?,?,?,?,?,?,?,?,?)",
                                (run, rule["id"], rule["name"], status, 0, time.time(), source,
                                 message, None)).rowcount
+            # Match the history view. A corrected clock must not cause the
+            # previous run to be pruned immediately after it completed.
             db.execute("""DELETE FROM workflow_runs WHERE id IN
                 (SELECT id FROM workflow_runs WHERE status IN ('done','failed','stopped','skipped')
-                 ORDER BY created DESC LIMIT -1 OFFSET 40)""")
+                 ORDER BY rowid DESC LIMIT -1 OFFSET ?)""", (RECENT,))
         work = None
         if added and not full:
             work = dict(id=run, rule=deepcopy(rule), step=0, stop=threading.Event(), text=text,

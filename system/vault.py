@@ -54,6 +54,41 @@ def _matches(path, data):
         return False
 
 
+def _stage(path, ident):
+    # Private to this destination and workspace. The vault lock serializes writers.
+    return path.with_name(f".saving-{path.name}-{ident.hex()}")
+
+
+def _discard_interrupted(path, ident):
+    """Only discard a private, unpublished snapshot after restoring its live peer."""
+    stage = _stage(path, ident)
+    try:
+        info = stage.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            return
+        fd = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if (os.path.samestat(info, os.fstat(fd))
+                    and f.read(len(MAGIC) + 16) == MAGIC + ident
+                    and os.path.samestat(info, stage.lstat())):
+                stage.unlink()
+    except OSError:
+        # Cleanup cannot block reopening the committed snapshot.
+        pass
+
+
+def _staging_file(path, data, new):
+    if not new and data.startswith(MAGIC):
+        name = _stage(path, data[len(MAGIC):len(MAGIC)+16])
+        try:
+            return os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), str(name)
+        except FileExistsError:
+            # Never overwrite an unexpected file, recovery copy, or link.
+            pass
+    return tempfile.mkstemp(dir=path.parent, prefix=".saving-")
+
+
 def _write(path, data, *, new=False):
     """Publish data atomically.
 
@@ -63,7 +98,7 @@ def _write(path, data, *, new=False):
     """
     # Only ciphertext goes to the data directory. Key staging stays in the
     # private key directory. A new key may never overwrite an existing key.
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".saving-")
+    fd, name = _staging_file(path, data, new)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -253,6 +288,7 @@ def transaction(path, schema, report=None):
                 raise VaultError("This file belongs to another workspace. Check the matching backup.")
             private = _keyfile(path, ident, False)
             _restore(db, _open(private, data))
+            _discard_interrupted(path, ident)
         changes = db.total_changes
         schema_id = db.execute("PRAGMA schema_version").fetchone()[0]
         with db:
