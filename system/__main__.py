@@ -6,6 +6,10 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
+import sys
+import threading
+import time
 from urllib.parse import urlsplit
 
 from . import __version__, helper_setup, instance
@@ -140,16 +144,122 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+class _Stop(Exception):
+    """Leaves serve_forever from its own loop, between requests."""
+
+
+# Bounded wait for request threads at shutdown. An idle client that never sends
+# its request must not hold a systemd stop until the kill timeout.
+DRAIN_SECONDS = 3
+
+
 class WorkspaceServer(ThreadingHTTPServer):
+    stop_requested = False
+
     def __init__(self, port):
         super().__init__(("127.0.0.1", port), Handler)
         self.handoffs = Handoffs()
+        self.in_flight = 0
+        self._idle = threading.Condition()
+
+    def request_stop(self):
+        """Signal safe: one attribute store, never blocks or takes a lock.
+
+        server.shutdown() would deadlock here, since a handler runs on the
+        thread that is inside serve_forever.
+        """
+        self.stop_requested = True
 
     def service_actions(self):
+        # Called by serve_forever after each poll, outside any request, so a
+        # stop never interrupts a handler write or the expiry below.
+        if self.stop_requested:
+            raise _Stop
         # Drop abandoned selections on the server poll even if no tab opens.
         self.handoffs.expire()
         if hasattr(self, "agent"):
             self.agent.expire()
+
+    # Request threads are daemons, so server_close() does not wait for them.
+    # Count them, so shutdown can let in-flight writes finish before the lease
+    # is released to a successor.
+    def process_request(self, request, client_address):
+        with self._idle:
+            self.in_flight += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._done()  # The thread never started.
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._done()
+
+    def _done(self):
+        with self._idle:
+            self.in_flight -= 1
+            self._idle.notify_all()
+
+    def drain(self, timeout):
+        """Wait up to timeout seconds for request threads. True if none remain."""
+        deadline = time.monotonic() + timeout
+        with self._idle:
+            while self.in_flight > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._idle.wait(left)
+        return True
+
+
+def _install_stop_signals(server):
+    """Route SIGTERM and Ctrl+C to a non-blocking stop request.
+
+    Returns the previous handlers for _restore_signals. Only the main thread
+    may set handlers, so elsewhere (tests, embedding) this is a no-op. A signal
+    the parent set to be ignored stays ignored. A second Ctrl+C raises
+    KeyboardInterrupt, so a stuck shutdown can still be forced.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+
+    def on_signal(signum, frame):
+        if signum == signal.SIGINT and server.stop_requested:
+            raise KeyboardInterrupt
+        server.request_stop()
+
+    previous = {}
+    for name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            if signal.getsignal(sig) == signal.SIG_IGN:
+                continue
+            previous[sig] = signal.signal(sig, on_signal)
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return previous
+
+
+def _restore_signals(previous):
+    for sig, handler in previous.items():
+        try:
+            signal.signal(sig, signal.SIG_DFL if handler is None else handler)
+        except (OSError, RuntimeError, ValueError):
+            pass
+
+
+def _close(label, close):
+    """Run one shutdown step. A failure is reported and never skips the rest."""
+    try:
+        close()
+    except Exception as error:
+        print("AI OS shutdown: could not close %s (%s)" % (label, type(error).__name__),
+              file=sys.stderr, flush=True)
 
 
 def _show_in_library(engine):
@@ -173,28 +283,42 @@ def serve(port, home):
         lease.close()
         raise
     server.workspace = lease.identity
+    # From here a SIGTERM (systemd stop) or Ctrl+C only requests a stop, so
+    # startup recovery and every cleanup step below run to completion.
+    previous = _install_stop_signals(server)
     listener = None
     try:
-        server.engine = Engine(home)
-        listener = _show_in_library(server.engine)
-        helper_setup.DOWNLOADS.listen(listener)
-        server.helper = helper_setup.start()
-        server.agent = LocalAgent(server.engine, server.helper)
-        print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
         try:
-            server.engine.workflows.start()
-            server.serve_forever()
-        except KeyboardInterrupt:
+            server.engine = Engine(home)
+            listener = _show_in_library(server.engine)
+            helper_setup.DOWNLOADS.listen(listener)
+            server.helper = helper_setup.start()
+            server.agent = LocalAgent(server.engine, server.helper)
+            print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
+            if not server.stop_requested:
+                server.engine.workflows.start()
+                server.serve_forever()
+        except (KeyboardInterrupt, _Stop):
             pass
         finally:
-            server.helper.close()
-            server.agent.close()
-            server.engine.workflows.close()
+            # Also after a partial startup: whatever started is stopped.
+            for label in ("helper", "agent"):
+                if hasattr(server, label):
+                    _close(label, getattr(server, label).close)
+            if hasattr(server, "engine"):
+                _close("workflows", server.engine.workflows.close)
+            if not server.drain(DRAIN_SECONDS):
+                print("AI OS shutdown: a request was still open.", file=sys.stderr, flush=True)
     finally:
-        if listener is not None:
-            helper_setup.DOWNLOADS.unlisten(listener)
-        server.server_close()
-        lease.close()
+        try:
+            if listener is not None:
+                _close("download listener", lambda: helper_setup.DOWNLOADS.unlisten(listener))
+            _close("server", server.server_close)
+        finally:
+            try:
+                lease.close()
+            finally:
+                _restore_signals(previous)
 
 
 if __name__ == "__main__":
@@ -206,3 +330,5 @@ if __name__ == "__main__":
         serve(args.port, os.getenv("AIOS_HOME", str(WEB.parent / ".runtime" / "data")))
     except (VaultError, CryptoError, instance.WorkspaceBusy) as error:
         raise SystemExit(str(error)) from None
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None  # A forced second Ctrl+C. No traceback.
