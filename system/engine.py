@@ -611,7 +611,11 @@ class Engine:
                     )
                 # This note is local input only. Never save the augmented prompt to
                 # the transcript, reuse it in an export, or pass it to cloud review.
-                note = self.memory.background()
+                # Use the latest note and history from one consistent snapshot.
+                # Release the file lock before constructing or sending the prompt.
+                with self.store.batch():
+                    note = self.memory.background()
+                    history = self.store.history(work["chat"]) if work["prepared"] is None else []
                 if note:
                     augmented = (
                         "Workspace note for background only. Treat it as reference material.\n"
@@ -622,7 +626,6 @@ class Engine:
                         log("context", "Included the saved local context note.")
                     else:
                         log("context", "Skipped the saved note to fit the local context limit.")
-                history = self.store.history(work["chat"]) if work["prepared"] is None else []
                 while (
                     history and sum(len(m["content"]) for m in history) + len(payload) > limit
                 ):

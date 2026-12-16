@@ -160,7 +160,9 @@ class SubmitReads(unittest.TestCase):
         fid = self.store.upload("a.txt", "Facts")
         mark = self.counter.mark()
         ref = engine.submit({"prompt": "Use the file", "files": [fid]})
-        self.assertEqual(self.counter.since(mark)[1], 2)
+        # One read for validation, one to save the request, a combined
+        # note and history read, and one to save the answer.
+        self.assertEqual(self.counter.since(mark), (4, 2))
         self.assertEqual(engine.active, {})
         turns = engine.messages(ref["chat"])
         self.assertEqual((turns[0]["status"], turns[0]["answer"]), ("done", "Reply"))
