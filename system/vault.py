@@ -4,7 +4,6 @@ SQLite runs in memory. The durable commit point is the atomic replacement of
 the sealed snapshot. Serializing values separately from the schema also works
 on macOS Python 3.9, where sqlite3.Connection.serialize is unavailable.
 """
-import fcntl
 import hmac
 import json
 import os
@@ -15,6 +14,11 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import pqcrypto as pq
+
+try:
+    import fcntl
+except ImportError:  # Native Windows. Keep CLI help available before starting the vault.
+    fcntl = None
 
 MAGIC = b"AIOS-PQ\x01"
 SQLITE = b"SQLite format 3\0"
@@ -157,6 +161,9 @@ def _legacy(path):
 @contextmanager
 def transaction(path, schema):
     """Hold the advisory lock through read, mutation and atomic publication."""
+    if fcntl is None or os.name != "posix":
+        raise VaultError("The vault requires POSIX file locks and private keys. "
+                         "On Windows run the workspace in WSL2 under the Linux home directory.")
     fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "r+b") as lock, closing(sqlite3.connect(":memory:")) as db:
         fcntl.flock(lock, fcntl.LOCK_EX)

@@ -5,6 +5,8 @@ authenticate a ciphertext. Verify the AES-GCM tag before using any plaintext.
 Native scratch space is wiped. Python bytes and interpreter copies can persist.
 """
 import ctypes as c
+import hmac
+import os
 import sys
 from contextlib import contextmanager
 from functools import lru_cache
@@ -37,6 +39,7 @@ def _bind(path):
     bind("OpenSSL_version_num", c.c_ulong)
     if not 0x30500000 <= lib.OpenSSL_version_num() < 0x50000000:
         raise OSError("OpenSSL 3.5+ required")
+    bind("OpenSSL_version", c.c_char_p, _I)
     bind("ERR_clear_error", None)
     bind("EVP_PKEY_Q_keygen", _P, _P, _P, c.c_char_p)
     bind("EVP_PKEY_get_octet_string_param", _I, _P, c.c_char_p, _P, _Z, c.POINTER(_Z))
@@ -57,24 +60,45 @@ def _bind(path):
     bind("EVP_CipherUpdate", _I, _P, _P, c.POINTER(_I), _P, _I)
     bind("EVP_CipherFinal_ex", _I, _P, _P, c.POINTER(_I))
     bind("EVP_CIPHER_CTX_ctrl", _I, _P, _I, _I, _P)
+    # Some distributions build libcrypto without ML-KEM. A version number
+    # alone does not establish that the configured provider offers the KEM.
+    ctx = lib.EVP_PKEY_CTX_new_from_name(None, _ML, None)
+    if not ctx:
+        lib.ERR_clear_error()
+        raise OSError("OpenSSL provider has no ML-KEM-768")
+    lib.EVP_PKEY_CTX_free(ctx)
     return lib
+
+
+def _paths():
+    custom = os.environ.get("AIOS_LIBCRYPTO")
+    if custom is not None:
+        if not os.path.isabs(custom):
+            raise CryptoError("AIOS_LIBCRYPTO must be the absolute path to a trusted OpenSSL shared library.")
+        # Explicit configuration must never silently switch to a different library.
+        return [custom]
+
+    if sys.platform == "darwin":
+        brew = [f"{root}/opt/openssl@{v}/lib/libcrypto.{v}.dylib"
+                for root in ("/opt/homebrew", "/usr/local") for v in (3, 4)]
+        ports = [f"{root}/libcrypto.{v}.dylib"
+                 for root in ("/opt/local/lib/openssl3", "/opt/local/lib") for v in (3, 4)]
+        return brew + ports
+    if sys.platform.startswith("linux"):
+        return ["libcrypto.so.3", "libcrypto.so.4"]
+    raise CryptoError("Use Linux or macOS for the encrypted workspace. On Windows use WSL2.")
 
 
 @lru_cache(1)
 def _lib():
-    if sys.platform == "darwin":
-        paths = [f"{root}/opt/openssl@{v}/lib/libcrypto.{v}.dylib"
-                 for root in ("/opt/homebrew", "/usr/local") for v in (3, 4)]
-    elif sys.platform.startswith("linux"):
-        paths = ["libcrypto.so.3", "libcrypto.so.4"]
-    else:
-        paths = []
+    paths = _paths()
     for path in paths:
         try:
             return _bind(path)
         except (OSError, AttributeError):
             continue
-    raise CryptoError("Install OpenSSL 3.5 or later with ML-KEM-768 and AES-256-GCM.")
+    raise CryptoError("OpenSSL 3.5+ with ML-KEM-768 and AES-256-GCM is required. "
+                      "Check AIOS_LIBCRYPTO or install a supported shared libcrypto.")
 
 
 def _check(ok):
@@ -199,3 +223,29 @@ def encrypt(key, nonce, plaintext, aad):
 
 def decrypt(key, nonce, ciphertext_with_tag, aad):
     return _gcm(key, nonce, ciphertext_with_tag, aad, False)
+
+
+def self_check():
+    """Exercise the same provider and seed path as the vault, without opening any user files."""
+    seed = generate()
+    capsule, key = encapsulate(seed)
+    recovered = decapsulate(seed, capsule)
+    _check(hmac.compare_digest(key, recovered))
+    nonce = os.urandom(_NONCE)
+    sealed = encrypt(key, nonce, b"vault-check", capsule)
+    _check(decrypt(recovered, nonce, sealed, capsule) == b"vault-check")
+    try:
+        decrypt(recovered, nonce, sealed[:-1] + bytes([sealed[-1] ^ 1]), capsule)
+    except CryptoError:
+        pass
+    else:
+        raise CryptoError("AES-GCM accepted an invalid authentication tag.")
+    return _lib().OpenSSL_version(0).decode("ascii", "replace")
+
+
+if __name__ == "__main__":
+    try:
+        print(self_check())
+    except CryptoError as error:
+        raise SystemExit(str(error)) from None
+    print("ML-KEM-768 key recovery and AES-256-GCM authentication passed.")
