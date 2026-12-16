@@ -19,6 +19,13 @@ URL = (
 SHA256 = "9fa0e8f8408cc94905b17b168e25cb6809805e3d77c5acf9e88f7598278ed803"
 UNITS = Path("etc/systemd/system")
 WANTED = UNITS / "multi-user.target.wants"
+STARTUP = ("ai-os.service", "ai-os-browser.service")
+# Folders only AI OS writes into. The stock base must not already have them.
+OWNED = {
+    Path("opt/ai-os"),
+    Path("usr/share/ai-os"),
+    Path("usr/share/fonts/truetype/ai-os"),
+}
 # Pi OS Desktop defers browser selection to first boot. Bundle the Pi archive's
 # ARM64 packages and their one missing Debian dependency so this works offline.
 CHROMIUM = "https://archive.raspberrypi.com/debian/pool/main/c/chromium/"
@@ -225,25 +232,73 @@ def extract(image):
             raise ValueError("Cannot decompress image")
 
 
-def patch(cache):
-    entries = stage(Path("payload"), image=True, cache=cache)
+def debugfs_errors(stderr):
+    """debugfs always prints a version banner; anything else is an error."""
+    return [line for line in stderr.splitlines() if not line.startswith("debugfs ")]
+
+
+def probe(rel, filesystem="root.ext4"):
+    """Read-only: True if /rel is a directory in the base, False if absent."""
+    result = subprocess.run(
+        ["debugfs", "-R", f"stat /{rel}", filesystem],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    errors = debugfs_errors(result.stderr)
+    if result.returncode == 0 and not errors:
+        if re.search(r"Type: directory\b", result.stdout):
+            return True
+        raise ValueError(f"/{rel} exists in the base image but is not a directory")
+    if (
+        result.returncode == 0
+        and errors
+        and all("File not found by ext2_lookup" in line for line in errors)
+    ):
+        return False
+    raise ValueError(f"Cannot inspect /{rel} in the base image: {result.stderr}")
+
+
+def folders(entries):
+    """Every ancestor folder of staged files and startup links, parents first."""
+    needed = {WANTED}
+    for rel in entries:
+        needed.update(parent for parent in rel.parents if parent != Path("."))
+    return sorted(needed, key=lambda rel: (len(rel.parts), str(rel)))
+
+
+def operations(entries, exists):
+    """debugfs write commands and read-back checks for staged entries.
+
+    exists(rel) reports whether a folder is already in the stock base. Only
+    missing folders are created, always before anything is written into them,
+    because debugfs mkdir fails on existing folders and write fails without a
+    parent.
+    """
     commands = []
     checks = []
-    # debugfs can return 0 even when individual operations fail. Read back every file.
-    for subtree in ("opt/ai-os", "usr/share/ai-os"):
-        dest = Path("payload") / subtree
-        for obj in [dest] + sorted(dest.rglob("*")):
-            if obj.is_dir():
-                commands.append("mkdir /" + str(obj.relative_to("payload")))
+    missing = set()
+    for rel in folders(entries):
+        if any(parent in missing for parent in rel.parents) or not exists(rel):
+            missing.add(rel)
+            commands.append(f"mkdir /{rel}")
+        elif rel in OWNED:
+            raise ValueError(f"/{rel} already exists in the base image")
     for i, rel in enumerate(entries):
         commands.append(f"write payload/{rel} /{rel}")
         checks.append(f"dump /{rel} check-{i}")
-    units = ("ai-os.service", "ai-os-browser.service")
-    for name in units:
+    for name in STARTUP:
         commands.append(f"symlink /{WANTED}/{name} /{UNITS}/{name}")
         checks.append(f"stat /{WANTED}/{name}")
     launchers = [path for path in entries if path.parent == Path("usr/local/bin")]
     checks.extend(f"stat /{launcher}" for launcher in launchers)
+    return commands, checks, launchers
+
+
+def patch(cache):
+    entries = stage(Path("payload"), image=True, cache=cache)
+    # debugfs can return 0 even when individual operations fail. Read back every file.
+    commands, checks, launchers = operations(entries, probe)
     for index, lines in enumerate([commands, checks]):
         path = Path("operations")
         path.write_text("\n".join(lines) + "\n")
@@ -254,13 +309,9 @@ def patch(cache):
             text=True,
             env={**os.environ, "LC_ALL": "C"},
         )
-        if any(
-            line
-            for line in result.stderr.splitlines()
-            if not line.startswith("debugfs ")
-        ):
+        if debugfs_errors(result.stderr):
             raise ValueError(result.stderr)
-    for name in units:
+    for name in STARTUP:
         if f'Fast link dest: "/{UNITS}/{name}"' not in result.stdout:
             raise ValueError(f"Missing startup link for {name}")
     if len(re.findall(r"Type: regular\s+Mode:\s+0755", result.stdout)) != len(
