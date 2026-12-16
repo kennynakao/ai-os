@@ -148,6 +148,53 @@ const turn = {
   await click('cancel');
   assert.deepEqual(calls[9], ['agent/cancel', {id:'1'}]);
 
+  // Destructive edits show a diff, truthful outcomes, undo and a recoverable Trash.
+  const preview = {path:'a.md', diff:'--- a/a.md\n+++ b/a.md\n-old\n+new' + String.fromCharCode(0x202e) + '\n', deleted_lines:1, added_lines:1,
+    before_bytes:4, after_bytes:4, backup:'Backup saved.', coverage:'partial'};
+  reply = {...base, turn:{...turn, id:'3', tool:'file_replace', arguments:{path:'a.md'}, preview}};
+  await click('refresh');
+  assert.equal(field('preview').hidden, false);
+  assert(field('diff').textContent.includes('-old'));
+  assert(field('diff').textContent.includes('\\u202e'));
+  assert(field('impact').textContent.includes('1 lines deleted'));
+  assert(field('impact').textContent.includes('Only the beginning'));
+  assert(field('note').textContent.includes('deletes 1 lines'));
+  reply = {...base, turn:{...turn, id:'3', phase:'done', outcome:'failed', answer:'Revision changed'}};
+  await click('refresh');
+  assert.equal(field('status').textContent, 'Failed');
+  assert.equal(field('preview').hidden, true);
+  reply = {...base, turn:{...turn, id:'3', phase:'done', answer:'Old server'}};
+  await click('refresh');
+  assert.notEqual(field('status').textContent, 'Complete');
+  const undoInfo = {path:'a.md', ticket:'c'.repeat(32), revision:'d'.repeat(64)};
+  reply = {...base, turn:{...turn, id:'3', phase:'result', tool:'file_replace', result:{path:'a.md'}, undo:undoInfo}};
+  await click('refresh');
+  assert.equal(field('undo').hidden, false);
+  reply = {...base, last:{goal:'Edit a.md', outcome:'canceled', answer:'', undo:undoInfo}, notice:'Undid'};
+  await click('undo');
+  assert.deepEqual(calls.at(-1), ['agent/undo', {ticket:undoInfo.ticket, revision:undoInfo.revision}]);
+  assert(field('last-text').textContent.startsWith('Last task · Canceled'));
+  assert.equal(field('notice').textContent, 'Undid');
+  assert.equal(field('last-undo').hidden, false);
+  reply = base;
+  await click('last-undo');
+  assert.deepEqual(calls.at(-1), ['agent/undo', {ticket:undoInfo.ticket, revision:undoInfo.revision}]);
+  const entry = {path:'n.txt', restore_to:'n.txt', deleted:'2026-01-01T00:00:00Z', size:3, folder_missing:false};
+  reply = {...base, trash:{entries:[{...entry, ticket:'a'.repeat(32), conflict:true},
+                                     {...entry, path:'m.txt', restore_to:'m.txt', ticket:'b'.repeat(32), conflict:false}]}};
+  await click('trash-open');
+  assert.deepEqual(calls.at(-1), ['agent/trash', {}]);
+  const items = field('trash-list').children;
+  assert.equal(items.length, 2);
+  assert(items[0].children[1].textContent.includes('Rename'));
+  assert.equal(items[0].children[2].disabled, true);
+  items[0].children[2].click();
+  assert.equal(calls.at(-1)[0], 'agent/trash');
+  reply = base;
+  items[1].children[1].click();
+  await flush();
+  assert.deepEqual(calls.at(-1), ['agent/restore', {ticket:'b'.repeat(32)}]);
+
   let finish;
   reply = new Promise(resolve => { finish = resolve });
   field('refresh').click();

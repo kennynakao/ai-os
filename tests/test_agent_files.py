@@ -79,6 +79,44 @@ class AgentFilesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("restore", ticket=receipt["ticket"])
 
+    def test_edit_checkpoint_undo_restores_exact_bytes_and_rejects_stale(self):
+        original = "# Heading\r\n" + "body line\n" * 400 + "END-MARKER\n"
+        rev = self.call("write", path="long.md", text=original)["revision"]
+        edited = self.call("replace", path="long.md", old="# Heading", new="# Title", revision=rev)
+        self.assertRegex(edited["backup"], "^[0-9a-f]{32}$")
+        after = (self.root / "long.md").read_bytes()
+        self.assertTrue(after.startswith(b"# Title\r\n") and after.endswith(b"END-MARKER\n"))
+        for ticket, revision in [(edited["backup"], rev), ("0" * 32, edited["revision"]), ("x", "y")]:
+            with self.subTest(ticket=ticket), self.assertRaises(ValueError):
+                self.files.revert(ticket, revision)
+        self.assertEqual((self.root / "long.md").read_bytes(), after)
+        undone = self.files.revert(edited["backup"], edited["revision"])
+        self.assertEqual((self.root / "long.md").read_bytes(), original.encode())
+        self.assertEqual(undone["revision"], rev)
+        with self.assertRaises(ValueError):
+            self.files.revert(edited["backup"], rev)
+        overwrite = self.call("write", path="long.md", text="short", revision=rev)
+        self.files.revert(overwrite["backup"], overwrite["revision"])
+        self.assertEqual((self.root / "long.md").read_bytes(), original.encode())
+
+    def test_trash_list_shows_origin_time_and_never_overwrites(self):
+        self.assertEqual(self.files.trash(), {"entries": [], "truncated": False})
+        rev = self.call("write", path="notes.txt", text="keep")["revision"]
+        ticket = self.call("trash", path="notes.txt", revision=rev)["ticket"]
+        entry, = self.files.trash()["entries"]
+        self.assertEqual((entry["ticket"], entry["path"], entry["restore_to"], entry["size"], entry["conflict"]),
+                         (ticket, "notes.txt", "notes.txt", 4, False))
+        self.assertRegex(entry["deleted"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.call("write", path="notes.txt", text="replacement")
+        self.assertTrue(self.files.trash()["entries"][0]["conflict"])
+        with self.assertRaisesRegex(ValueError, "Rename"):
+            self.call("restore", ticket=ticket)
+        self.assertEqual((self.root / "notes.txt").read_text(), "replacement")
+        (self.root / "notes.txt").unlink()
+        self.call("restore", ticket=ticket)
+        self.assertEqual((self.root / "notes.txt").read_text(), "keep")
+        self.assertEqual(self.files.trash()["entries"], [])
+
     def test_never_clobber_an_existing_target(self):
         rev = self.call("write", path="source", text="before")["revision"]
         self.call("write", path="dest", text="other")

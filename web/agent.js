@@ -34,9 +34,14 @@
   }
 
   // Keep directional overrides and invisible characters visible during review.
-  const json = value => JSON.stringify(value, null, 2).replace(
-    /[\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g,
-    ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+  // Ranges are code points so the source itself contains no invisible characters.
+  const hidden = new RegExp('[' + [[0x061c, 0x061c], [0x200b, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069],
+    [0xfeff, 0xfeff]].map(([a, b]) => String.fromCharCode(a) + '-' + String.fromCharCode(b)).join('') + ']', 'g');
+  const visible = text => String(text).replace(
+    hidden, ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+  const json = value => visible(JSON.stringify(value, null, 2));
+  // Never call a failed, partial or blocked task complete.
+  const outcomes = {complete: 'Complete', partial: 'Partly complete', failed: 'Failed', canceled: 'Canceled'};
 
   link.addEventListener('click', () => {
     modal('Local agent', `
@@ -44,8 +49,16 @@
         <div class="line">
           <strong id="agent-status" role="status"></strong>
           <span class="spacer"></span>
+          <button id="agent-trash-open" type="button" title="Files removed or replaced by the agent">Trash</button>
           <button id="agent-refresh" type="button" aria-label="Refresh agent status" title="Refresh status">${icon('refresh')}</button>
         </div>
+        <small id="agent-notice" role="status"></small>
+        <section id="agent-trash" aria-label="Agent Trash" hidden>
+          <div class="line"><strong>Trash</strong><span class="spacer"></span>
+            <button id="agent-trash-close" type="button">Close Trash</button></div>
+          <small id="agent-trash-note"></small>
+          <ul id="agent-trash-list"></ul>
+        </section>
         <div id="agent-info" hidden>
           <div class="line"><strong id="agent-setup"></strong>
             <progress id="agent-progress" aria-label="Qwen download" max="100" hidden></progress></div>
@@ -61,6 +74,10 @@
           <small>Review each step before it runs.</small>
           <div class="line"><span class="spacer"></span>
             <button id="agent-plan" type="submit" class="primary">Propose step</button></div>
+          <div id="agent-last" class="line" hidden>
+            <small id="agent-last-text"></small><span class="spacer"></span>
+            <button id="agent-last-undo" type="button" hidden>Undo last edit</button>
+          </div>
         </form>
         <div id="agent-turn" hidden>
           <small id="agent-context"></small>
@@ -69,11 +86,16 @@
             <strong id="agent-tool"></strong>
             <pre id="agent-target" aria-label="Target from the last page read" tabindex="0" hidden></pre>
             <pre id="agent-arguments" aria-label="Exact tool arguments" tabindex="0"></pre>
+            <div id="agent-preview" hidden>
+              <small id="agent-impact"></small>
+              <pre id="agent-diff" aria-label="Before and after diff" tabindex="0"></pre>
+            </div>
           </div>
           <div id="agent-result"></div>
           <small id="agent-note"></small>
           <div class="line">
             <button id="agent-cancel" type="button">Cancel</button>
+            <button id="agent-undo" type="button" hidden>Undo edit</button>
             <span class="spacer"></span>
             <button id="agent-approve" type="button" class="primary" hidden>Allow step</button>
             <button id="agent-next" type="button" class="primary" hidden>Next step</button>
@@ -86,12 +108,49 @@
     const form = field('form'), model = field('model'), goal = field('goal');
     const plan = field('plan'), allow = field('approve'), next = field('next');
     const cancel = field('cancel'), refresh = field('refresh');
-    let turn = null, busy = false, stale = false, timer;
+    const trashOpen = field('trash-open'), undo = field('undo'), lastUndo = field('last-undo');
+    let turn = null, last = null, busy = false, stale = false, timer;
     const current = () => dialog.open && panel.isConnected;
+
+    function renderTrash(entries) {
+      const list = field('trash-list');
+      list.replaceChildren();
+      field('trash').hidden = false;
+      field('trash-note').textContent = entries.length
+        ? 'Restore puts a file back at its original path. It never overwrites an existing file.'
+        : 'Trash is empty.';
+      for (const entry of entries) {
+        const item = document.createElement('li');
+        const text = document.createElement('span');
+        text.textContent = visible(entry.path) + ' · removed ' + entry.deleted + ' · ' + entry.size +
+          ' bytes · restores to ' + visible(entry.restore_to);
+        item.append(text);
+        if (entry.conflict || entry.folder_missing) {
+          const warn = document.createElement('small');
+          warn.className = 'warn';
+          warn.textContent = entry.conflict
+            ? 'A file now exists at ' + visible(entry.restore_to) + '. Rename it before restoring.'
+            : 'The original folder is missing. Recreate it before restoring.';
+          item.append(warn);
+        }
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Restore';
+        button.disabled = !!(entry.conflict || entry.folder_missing);
+        button.addEventListener('click', () => {
+          if (!button.disabled && !busy && !stale) request('restore', {ticket: entry.ticket});
+        });
+        item.append(button);
+        list.append(item);
+      }
+    }
 
     function controls() {
       refresh.disabled = busy;
+      trashOpen.disabled = busy;
       const blocked = busy || stale;
+      undo.disabled = blocked || !turn?.undo;
+      lastUndo.disabled = blocked || !!turn || !last?.undo;
       model.disabled = blocked || !model.value;
       goal.disabled = busy;
       plan.disabled = blocked || !!turn || !model.value || !goal.value.trim();
@@ -103,6 +162,15 @@
     function show(data) {
       const {setup, models, root, desktop, browser} = data;
       turn = data.turn;
+      last = data.last || null;
+      field('notice').textContent = data.notice || '';
+      if (Array.isArray(data.trash?.entries)) renderTrash(data.trash.entries);
+      field('last').hidden = !!turn || !last;
+      field('last-text').textContent = last
+        ? 'Last task · ' + (outcomes[last.outcome] || 'Finished') + ' · ' + last.goal +
+          (last.answer ? '\n' + last.answer : '')
+        : '';
+      lastUndo.hidden = !last?.undo;
       field('info').hidden = false;
       field('setup').textContent = 'Qwen helper · ' + setup.state;
       field('message').textContent = setup.message;
@@ -141,9 +209,9 @@
 
       const {phase, tool, step, result} = turn;
       const review = phase === 'review', done = phase === 'done';
-      const label = {review: 'Review step ', result: 'Result of step ', done: 'Complete'};
+      const label = {review: 'Review step ', result: 'Result of step '};
       if (!['review', 'result', 'done'].includes(phase)) throw new Error('Unknown agent state.');
-      field('status').textContent = label[phase] + (done ? '' : step);
+      field('status').textContent = done ? outcomes[turn.outcome] || 'Finished' : label[phase] + step;
       field('context').textContent = turn.model + ' · ' + turn.goal;
       field('answer').textContent = turn.answer || '';
       field('action').hidden = done;
@@ -152,6 +220,16 @@
       field('target').textContent = turn.target ? 'Page and control from the browser\n' + json(turn.target) : '';
       field('arguments').textContent = done ? '' : json(turn.arguments || {});
       field('arguments').scrollTop = 0;
+      // Destructive file edits always show a bounded before-and-after diff.
+      const change = review ? turn.preview : null;
+      field('preview').hidden = !change;
+      field('impact').textContent = change
+        ? 'Change to ' + visible(change.path) + ': ' + change.deleted_lines + ' lines deleted, ' +
+          change.added_lines + ' lines added (' + change.before_bytes + ' → ' + change.after_bytes + ' bytes). ' +
+          change.backup + (change.coverage === 'partial' ? ' Only the beginning of this file reached the planner.' : '')
+        : '';
+      field('diff').textContent = change ? visible(change.diff) || '(no textual change)' : '';
+      undo.hidden = review || !turn.undo;
       if (result && !review) {
         const {png, ...details} = result;
         if (png) {
@@ -168,6 +246,16 @@
       }
       field('note').textContent = review ? 'Check the tool and its arguments. Allow runs this step once.'
         : done ? '' : 'Next step asks the model for a proposal. You’ll review it before it runs.';
+      if (review && change && change.deleted_lines > 0) {
+        field('note').textContent = 'This step deletes ' + change.deleted_lines +
+          ' lines. Check the diff. A backup is kept and Undo is offered after it runs.';
+      }
+      if (review && turn.routed) {
+        field('note').textContent += ' Direct file action from your request. The model did not choose it.';
+      }
+      if (review && ['file_move', 'file_copy'].includes(tool)) {
+        field('note').textContent += ' Verification reads both paths and checks the destination folder for unexpected changes.';
+      }
       if (review && turn.target) {
         field('note').textContent = 'Check this page and control. Sites can receive text immediately, and clicks may submit forms.';
       }
@@ -182,9 +270,11 @@
     const messages = {
       status: 'Checking local agent…', plan: 'Planning locally…', approve: 'Running this step…',
       next: 'Planning the next step…', cancel: 'Clearing goal…',
+      trash: 'Loading Trash…', restore: 'Restoring from Trash…', undo: 'Undoing edit…',
     };
     async function request(action, body = {}) {
-      if (!current() || busy || (stale && action !== 'status')) return;
+      // Read-only actions may run while stale. Anything that changes files waits for a refresh.
+      if (!current() || busy || (stale && !['status', 'trash'].includes(action))) return;
       clearTimeout(timer);
       busy = true;
       controls();
@@ -214,6 +304,16 @@
       if (!plan.disabled) request('plan', {goal: goal.value.trim(), model: model.value});
     });
     refresh.addEventListener('click', () => request('status'));
+    trashOpen.addEventListener('click', () => {
+      if (!trashOpen.disabled) request('trash');
+    });
+    field('trash-close').addEventListener('click', () => { field('trash').hidden = true });
+    undo.addEventListener('click', () => {
+      if (!undo.disabled) request('undo', {ticket: turn.undo.ticket, revision: turn.undo.revision});
+    });
+    lastUndo.addEventListener('click', () => {
+      if (!lastUndo.disabled) request('undo', {ticket: last.undo.ticket, revision: last.undo.revision});
+    });
     allow.addEventListener('click', () => {
       if (!allow.disabled) request('approve', {id: turn.id});
     });

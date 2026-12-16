@@ -27,7 +27,7 @@ Use `.` for the top folder when listing or searching. A response with `truncated
 
 ## Recovery
 
-Save the ticket returned by `file_trash`. It works after restarting the workspace. If the original path has been reused, rename the replacement before restoring. The folder’s hidden `.agent-trash` directory contains one record per ticket. The first line gives the original relative path, followed by the file’s text. There is no automatic purge or permanent delete tool. A human can manage these records directly.
+Save the ticket returned by `file_trash`. It works after restarting the workspace. `file_write` with a revision and `file_replace` also save the exact prior bytes as a recovery record before they change the file, and return its ticket as `backup`. The Agent panel uses that record for **Undo edit**, which applies only while the file still has the revision the edit produced. These records appear in the Agent **Trash** list. If the original path has been reused, rename the replacement before restoring. The folder’s hidden `.agent-trash` directory contains one record per ticket. The first line gives the original relative path, followed by the file’s text. There is no automatic purge or permanent delete tool. A human can manage these records directly.
 
 ## Operating limits
 

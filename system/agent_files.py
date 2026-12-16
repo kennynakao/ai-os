@@ -9,11 +9,14 @@ import secrets
 import stat
 import sys
 import threading
+import time
 import unicodedata
 
 LIMIT = 250_000
 DEPTH = 20
 TRASH = ".agent-trash"
+_TICKET = re.compile("[0-9a-f]{32}")
+_TRASH_LIMIT = 200
 
 
 def _string(description, maximum, minimum=1):
@@ -276,8 +279,8 @@ class Files:
                 os.close(self._root)
                 self._root = None
 
-    def call(self, name, arguments):
-        _validate(name, arguments)
+    @contextmanager
+    def _session(self):
         import fcntl
         with self._lock:
             if self._root is None:
@@ -286,7 +289,7 @@ class Files:
                 # Cooperating processes serialize mutations and revision checks.
                 fcntl.flock(self._root, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 try:
-                    return self._run(name, arguments)
+                    yield
                 finally:
                     fcntl.flock(self._root, fcntl.LOCK_UN)
             except UnicodeError:
@@ -300,6 +303,116 @@ class Files:
             except OSError:
                 raise ValueError("File unavailable. Check names, permissions and links.") from None
 
+    def call(self, name, arguments):
+        _validate(name, arguments)
+        with self._session():
+            return self._run(name, arguments)
+
+    def trash(self):
+        """Operator-only listing of recovery records. Never exposed as a model tool."""
+        with self._session():
+            try:
+                _stat(self._root, TRASH)
+            except FileNotFoundError:
+                return {"entries": [], "truncated": False}
+            found = []
+            with _folder(self._root, (TRASH,), self._device) as trash:
+                names = sorted(n for n in os.listdir(trash) if _TICKET.fullmatch(n))
+                for ticket in names[:_TRASH_LIMIT]:
+                    try:
+                        found.append(self._trash_entry(trash, ticket))
+                    except (OSError, ValueError, UnicodeError):
+                        continue
+            found.sort(key=lambda e: (e["deleted"], e["ticket"]), reverse=True)
+            return {"entries": found, "truncated": len(names) > _TRASH_LIMIT}
+
+    def _trash_entry(self, trash, ticket):
+        info = _stat(trash, ticket)
+        if not stat.S_ISREG(info.st_mode) or not _safe(info, self._device):
+            raise ValueError("Skip unsafe record.")
+        handle = os.open(ticket, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_NOCTTY, dir_fd=trash)
+        with os.fdopen(handle, "rb") as source:
+            if _id(os.fstat(source.fileno())) != _id(info):
+                raise ValueError("Record changed.")
+            head = source.read(1026)
+        path, sep, _ = head.partition(b"\n")
+        if not sep:
+            raise ValueError("Invalid recovery record.")
+        path = path.decode("utf-8")
+        parts = _parts(path)
+        state = "ready"
+        try:
+            with _folder(self._root, parts[:-1], self._device) as parent:
+                try:
+                    _stat(parent, parts[-1])
+                    state = "conflict"
+                except FileNotFoundError:
+                    pass
+        except (OSError, ValueError):
+            state = "folder_missing"
+        return {"ticket": ticket, "path": path, "restore_to": path, "size": info.st_size - len(path.encode()) - 1,
+                "deleted": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(info.st_mtime)),
+                "conflict": state == "conflict", "folder_missing": state == "folder_missing"}
+
+    def revert(self, ticket, revision):
+        """Operator-only undo: put a checkpoint's exact bytes back if the edit is still current."""
+        if (not isinstance(ticket, str) or not _TICKET.fullmatch(ticket)
+                or not isinstance(revision, str) or not re.fullmatch(_REV["pattern"], revision)):
+            raise ValueError("Invalid undo checkpoint.")
+        with self._session():
+            with _folder(self._root, (TRASH,), self._device) as trash:
+                payload, record = _read(trash, ticket, LIMIT + 1025)
+                path, sep, text = payload.partition("\n")
+                if not sep:
+                    raise ValueError("Invalid recovery record.")
+                parts, data = _parts(path), _encode(text)
+                with _folder(self._root, parts[:-1], self._device) as parent:
+                    current, stamp = _read(parent, parts[-1])
+                    edited = current.encode()
+                    if hashlib.sha256(edited).hexdigest() != revision:
+                        raise ValueError("The file changed after this edit. Undo refused; nothing was changed.")
+                    redo, created = self._record(path, edited)
+                    try:
+                        _publish(parent, parts[-1], data, stamp)
+                    except BaseException:
+                        self._discard(redo, created)
+                        raise
+                _check(trash, ticket, record)
+                os.unlink(ticket, dir_fd=trash)
+                os.fsync(trash)
+            return dict(_file_info(path, data), backup=redo)
+
+    def _record(self, path, data):
+        """Save a recovery record in private trash. Returns its ticket."""
+        created = False
+        try:
+            os.mkdir(TRASH, 0o700, dir_fd=self._root)
+            created = True
+        except FileExistsError:
+            pass
+        ticket = secrets.token_hex(16)
+        try:
+            with _folder(self._root, (TRASH,), self._device) as trash:
+                _publish(trash, ticket, path.encode() + b"\n" + data)
+        except BaseException:
+            if created:
+                try:
+                    os.rmdir(TRASH, dir_fd=self._root)
+                except OSError:
+                    pass
+            raise
+        return ticket, created
+
+    def _discard(self, ticket, created):
+        try:
+            with _folder(self._root, (TRASH,), self._device) as trash:
+                os.unlink(ticket, dir_fd=trash)
+                os.fsync(trash)
+            if created:
+                os.rmdir(TRASH, dir_fd=self._root)
+        except (OSError, ValueError):
+            pass
+
     def _run(self, name, args):
         path = args.get("path", ".")
         if name in ("file_list", "file_find"):
@@ -312,7 +425,11 @@ class Files:
                     raise ValueError("Invalid recovery record.")
                 parts, data = _parts(path), _encode(text)
                 with _folder(self._root, parts[:-1], self._device) as dest:
-                    _publish(dest, parts[-1], data)
+                    try:
+                        _publish(dest, parts[-1], data)
+                    except FileExistsError:
+                        raise ValueError("A file already exists at " + path + ". Rename that replacement "
+                                         "before restoring. Nothing was overwritten.") from None
                 _check(trash, args["ticket"], stamp)
                 os.unlink(args["ticket"], dir_fd=trash)
                 os.fsync(trash)
@@ -343,18 +460,17 @@ class Files:
                     new_text = text.replace(old, args["new"], 1)
                 else:
                     new_text = args["text"]
-                data = _encode(new_text)
-                _publish(parent, leaf, data, stamp)
-                return _file_info(path, data)
-            if name == "file_trash":
+                new_data = _encode(new_text)
+                # Checkpoint the exact prior bytes before replacing them.
+                backup, created = self._record(path, data)
                 try:
-                    os.mkdir(TRASH, 0o700, dir_fd=self._root)
-                except FileExistsError:
-                    pass
-                ticket = secrets.token_hex(16)
-                with _folder(self._root, (TRASH,), self._device) as trash:
-                    _publish(trash, ticket, path.encode() + b"\n" + data)
-                result["ticket"] = ticket
+                    _publish(parent, leaf, new_data, stamp)
+                except BaseException:
+                    self._discard(backup, created)
+                    raise
+                return dict(_file_info(path, new_data), backup=backup)
+            if name == "file_trash":
+                result["ticket"] = self._record(path, data)[0]
             elif name in ("file_move", "file_copy"):
                 target = _parts(args["destination"])
                 with _folder(self._root, target[:-1], self._device) as dest:
