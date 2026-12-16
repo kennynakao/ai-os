@@ -67,6 +67,25 @@ class FollowUpTests(unittest.TestCase):
         self.assertEqual(self.app.submit(self.request), accepted)
         self.assertFalse(self.app.active)
 
+    def test_resume_after_clock_correction_keeps_the_real_parent_and_history(self):
+        store = self.app.store
+        # A suspended guest wakes with a corrected clock. Two timestamps also tie.
+        with store.batch():
+            for number, now in enumerate((400, 400, 200, 300, 301)):
+                with patch("system.store.time.time", return_value=now):
+                    latest = self.add_turn(f"Resume {number}")
+        self.rejected(self.request)
+        self.assertEqual([t["question"] for t in store.messages(self.chat)],
+                         ["First question"] + [f"Resume {i}" for i in range(5)])
+        self.assertEqual([t["content"] for t in store.history(self.chat) if t["role"] == "user"],
+                         [f"Resume {i}" for i in range(1, 5)])
+        self.assertEqual(store.state()["chats"][0]["title"], "First question")
+        self.assertEqual(store.state()["jobs"][0]["id"], latest)
+        self.assertEqual(store.search("Resume 4")["matches"][0]["title"], "First question")
+        accepted = self.app.submit(dict(self.request, expected_last_turn=latest))
+        self.assertEqual(self.app.messages(self.chat)[-1]["id"], accepted["id"])
+        self.app.control(accepted["id"], "stop")
+
     def test_latest_chat_turn_ignores_unrelated_downloads(self):
         self.app.store.new_job(self.chat, "Install", "local", kind="download")
         self.assertEqual(self.app.submit(self.request)["chat"], self.chat)

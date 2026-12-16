@@ -101,7 +101,7 @@ def find_matches(db, query):
             result["title"] = db.execute("""
                 SELECT coalesce(nullif(p.title, ''), substr(j.question,1,100))
                 FROM jobs j LEFT JOIN chat_prefs p ON p.chat=j.chat
-                WHERE j.chat=? AND j.kind='chat' ORDER BY j.created,j.rowid LIMIT 1
+                WHERE j.chat=? AND j.kind='chat' ORDER BY j.rowid LIMIT 1
             """, (result["id"],)).fetchone()[0]
         matches.append(result)
     return matches

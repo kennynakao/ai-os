@@ -399,7 +399,7 @@ class Engine:
                 # Enforce the transcript the sender saw. Other clients can
                 # append or delete turns between rendering and clicking Send.
                 latest = db.execute(
-                    "SELECT id FROM jobs WHERE chat=? AND kind='chat' ORDER BY created DESC,rowid DESC LIMIT 1",
+                    "SELECT id FROM jobs WHERE chat=? AND kind='chat' ORDER BY rowid DESC LIMIT 1",
                     (chat,),
                 ).fetchone()
                 if latest is None or latest["id"] != expected:

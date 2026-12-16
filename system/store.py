@@ -376,6 +376,8 @@ class Store:
     def history(self, chat):
         import re
 
+        # A guest clock can move backwards on resume. Order turns by their
+        # insertion sequence, which is preserved in each encrypted snapshot.
         # Status lines added after a capped answer are for the reader, not the model.
         notice = re.compile(r"\s*\[Reached the \d+-token output limit\. Ask me to continue\.\]\s*\Z")
 
@@ -391,7 +393,7 @@ class Store:
         with self.connect() as db:
             pairs = db.execute(
                 """SELECT question, answer FROM jobs WHERE chat=?
-              AND kind='chat' AND status='done' ORDER BY created DESC LIMIT 4""",
+              AND kind='chat' AND status='done' ORDER BY rowid DESC LIMIT 4""",
                 (chat,),
             ).fetchall()
         turns = []
@@ -458,7 +460,7 @@ class Store:
                     )
                     SELECT t.id, coalesce(nullif(p.title, ''), (
                         SELECT substr(question,1,100) FROM jobs
-                        WHERE chat=t.id AND kind='chat' ORDER BY created,rowid LIMIT 1
+                        WHERE chat=t.id AND kind='chat' ORDER BY rowid LIMIT 1
                     )) AS title, t.updated, coalesce(p.pinned,0) AS pinned, t.count
                     FROM threads t LEFT JOIN chat_prefs p ON p.chat=t.id
                     ORDER BY pinned DESC, t.updated DESC, t.id
@@ -473,13 +475,13 @@ class Store:
             ]
             # Keep Stop and progress available for older work even after a
             # burst of new jobs. Cloud approvals have a separate review list.
-            visible = """SELECT id FROM (SELECT id FROM jobs ORDER BY created DESC,rowid DESC LIMIT 200)
+            visible = """SELECT id FROM (SELECT id FROM jobs ORDER BY rowid DESC LIMIT 200)
                          UNION SELECT id FROM jobs WHERE status IN ('running','queued','stopping')"""
             jobs = [
                 dict(row)
                 for row in db.execute(f"""SELECT id,chat,model,status,kind,reason,created,
                        updated,substr(question,1,100) AS title FROM jobs
-                       WHERE id IN ({visible}) ORDER BY created DESC,rowid DESC""")
+                       WHERE id IN ({visible}) ORDER BY rowid DESC""")
             ]
             events = [
                 dict(row)
@@ -501,7 +503,7 @@ class Store:
             turns = {
                 row["id"]: dict(row, events=[])
                 for row in db.execute(
-                    "SELECT * FROM jobs WHERE chat=? AND kind='chat' ORDER BY created,rowid",
+                    "SELECT * FROM jobs WHERE chat=? AND kind='chat' ORDER BY rowid",
                     (chat,),
                 )
             }
