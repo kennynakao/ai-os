@@ -63,7 +63,7 @@ class TransferTests(unittest.TestCase):
 
     def api(self, action, data=None, headers=None, status=200, method="POST"):
         body = data if isinstance(data, bytes) else json.dumps(data or {}).encode()
-        if status == 403 or (status == 404 and action == "ack"):
+        if status == 403 or (status == 404 and action == "ack") or self.server.transfers is None:
             body = None  # The server can reject these before receiving a body.
         with contextlib.closing(self.connect()) as client:
             client.request(method, "/transfer/" + action, (body or None) if method == "POST" else None,
