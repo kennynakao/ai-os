@@ -23,7 +23,7 @@ except ImportError:  # Native Windows. Keep CLI help available before starting t
 MAGIC = b"AIOS-PQ\x01"
 SQLITE = b"SQLite format 3\0"
 HEADER = len(MAGIC) + 16 + 1088 + 12
-TABLES = ("files", "prefs", "chat_prefs", "jobs", "events", "local_runs",
+TABLES = ("files", "prefs", "chat_prefs", "jobs", "submissions", "events", "local_runs",
           "workspace_context", "workflows", "workflow_runs")
 
 

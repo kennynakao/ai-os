@@ -1,5 +1,7 @@
 """The router owns the boundary between a proposed request and a real call."""
 
+import hashlib
+import json
 import os
 import platform
 import re
@@ -160,8 +162,20 @@ class Engine:
         ids = list(dict.fromkeys(checked(v) for v in ids))
         harness = harnesses.validate(body.get("harness", "direct"), len(ids))
         key = harness["id"]
+        # Bind retries to the client intent, including file order and the *original*
+        # blank chat ID. The chosen model and a new chat ID are server decisions.
+        receipt = None
+        if "request_id" in body:
+            identity = checked(body["request_id"])
+            request = [body.get("chat") or "", prompt, body.get("model", "auto"), key, ids]
+            digest = hashlib.sha256(json.dumps(request, separators=(",", ":")).encode()).hexdigest()
+            receipt = (identity, digest)
         inventory = self.inventory()
         with self.lock:
+            if receipt:
+                previous = self.store.submission(*receipt)
+                if previous:
+                    return previous
             if any(w["chat"] == chat for w in self.active.values()):
                 raise ValueError("Finish or stop the previous turn first.")
             if len(self.active) >= 4:
@@ -192,7 +206,7 @@ class Engine:
                     key, prompt, files, remote=route.model in CLOUD,
                     limit=compute.input_limit(plan) if plan else LOCAL_LIMIT,
                 )
-            job = self.store.new_job(chat, prompt, route.model)
+            job = self.store.new_job(chat, prompt, route.model, receipt=receipt)
             work = dict(
                 chat=chat,
                 started=time.monotonic(),

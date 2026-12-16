@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS chat_prefs(
 CREATE TABLE IF NOT EXISTS jobs(
   id TEXT PRIMARY KEY, chat TEXT, question TEXT, answer TEXT, model TEXT,
   status TEXT, reason TEXT, created REAL, updated REAL, kind TEXT);
+CREATE TABLE IF NOT EXISTS submissions(
+  request_id TEXT PRIMARY KEY, digest TEXT NOT NULL,
+  job TEXT UNIQUE NOT NULL REFERENCES jobs(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY, job TEXT REFERENCES jobs(id) ON DELETE CASCADE,
   action TEXT, label TEXT, asset TEXT, created REAL);
@@ -136,13 +139,28 @@ class Store:
                 raise ValueError("File no longer available.")
             return dict(result)
 
-    def new_job(self, chat, question, model, kind="chat"):
+    def submission(self, request_id, digest):
+        """A lost acknowledgement must not enqueue a second local or paid call."""
+        with self.connect() as db:
+            saved = db.execute(
+                """SELECT s.digest, j.id, j.chat FROM submissions s
+                   JOIN jobs j ON s.job=j.id WHERE s.request_id=?""", (request_id,)
+            ).fetchone()
+            if saved is None:
+                return None
+            if saved["digest"] != digest:
+                raise ValueError("This request ID belongs to a different message.")
+            return {"id": saved["id"], "chat": saved["chat"]}
+
+    def new_job(self, chat, question, model, kind="chat", *, receipt=None):
         now, job = time.time(), uid()
         with self.connect() as db:
             db.execute(
                 "INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (job, chat, question, "", model, "queued", "", now, now, kind),
             )
+            if receipt:
+                db.execute("INSERT INTO submissions VALUES(?,?,?)", (*receipt, job))
         return job
 
     def event(self, job, action, label, file=None):
