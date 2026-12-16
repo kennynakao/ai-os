@@ -264,10 +264,12 @@ class Store:
                     ORDER BY pinned DESC, t.updated DESC, t.id
                 """)
             ]
+            # size is UTF-8 bytes. chars counts code points, as the router's
+            # LOCAL_LIMIT does, so the composer can predict Auto routing.
             files = [
                 dict(row)
-                for row in db.execute("""SELECT id,name,size,created FROM files
-                       ORDER BY created DESC""")
+                for row in db.execute("""SELECT id,name,size,length(content) AS chars,
+                       created FROM files ORDER BY created DESC""")
             ]
             jobs = [
                 dict(row)

@@ -192,17 +192,29 @@ function updateComposer() {
   const blocked = plan?.fits[localChoice]?.blocked;
   const localRequest = !cloud.includes(model) && model !== 'search' && (model !== 'auto' || local.length);
   const hold = plan && localRequest && (plan.paused || blocked || !localChoice);
+  // Mirror router.decide: Auto leaves installed models for cloud only above LOCAL_LIMIT
+  // code points (trimmed prompt plus each distinct file's chars, not bytes).
+  const files = [...new Set(attached)].map((id) => state.files.find((f) => f.id === id));
+  const gone = files.filter((f) => !f).length;
+  const size = [...$('prompt').value.trim()].length +
+    files.reduce((sum, f) => sum + (Number.isFinite(f?.chars) ? f.chars : 0), 0);
+  const overflow = model === 'auto' && cloud.length > 0 && size > 8000;
   const footer = $('extras');
   let html = '';
-  if (hold && !(model === 'auto' && cloud.length)) $('send').disabled = true;
+  if (hold && !overflow) $('send').disabled = true;
+  if (gone) $('send').disabled = true;
   if (task) {
     html = btn('trace',task.id,icon('pulse') + 'View activity','chip');
     if (task.status === 'approval') html += btn('review',task.id,'Review request','border');
     else if (task.status !== 'stopping') html += btn('stop',task.id,icon('stop') + 'Stop generating','chip');
+  } else if (gone) {
+    html = '<small class="missing">' + (gone === 1 ? 'An attached file was' : gone + ' attached files were') +
+      ' deleted. Remove ' + (gone === 1 ? 'it' : 'them') + ' to send.</small>';
   } else if (missing) {
     html = '<small>Selected model unavailable.</small>' + btn('models','','Choose another model','border');
-  } else if (hold) {
+  } else if (hold && !overflow) {
     html = '<small>' + e(plan.paused ? 'Waiting for the device to cool.' : 'Low available memory.') +
+      (model === 'auto' && cloud.length ? ' Auto uses cloud only above 8,000 characters.' : '') +
       '</small>' + btn('tab','settings','Check limits','chip') + btn('models','','Change model','chip');
   } else if (noRoute) {
     html = btn('tab','library',icon('library')+'Set up a model','border') + btn('use','search',icon('search')+'Search a file','chip');
@@ -274,7 +286,14 @@ async function replyAction(action, id) {
   }
   if (($('prompt').value.trim() || attached.length) && !confirm('Replace the current draft and its attachments?')) return;
   $('prompt').value = turn.question;
-  attached = sourceFiles(turn).map((f) => f.id);
+  // Keep every original source, including deleted ones, so Send stays disabled
+  // until the user deliberately removes them.
+  const reads = (turn.events || []).filter((event) => event.action === 'read' && event.asset);
+  attached = [...new Set(reads.map((event) => event.asset))].slice(0, 4);
+  for (const event of reads) {
+    const name = /^Read (.+) locally$/.exec(event.label || '')?.[1];
+    if (name && !attachedNames.has(event.asset)) attachedNames.set(event.asset, name);
+  }
   harness = turn.harness || 'direct';
   if (turn.model === 'search') model = 'search';
   else if (model === 'search') model = 'auto';
@@ -282,8 +301,8 @@ async function replyAction(action, id) {
   saveDraft();
   fitPrompt();
   $('prompt').focus();
-  const used = (turn.events || []).filter((event) => event.action === 'read').length;
-  if (used > attached.length) toast('Some original files were removed. Review attachments before sending.');
+  if (attached.some((id) => !state.files.some((f) => f.id === id)))
+    toast('Some original files were deleted. Remove them to send.');
 }
 
 function initWorkspace() {

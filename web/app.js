@@ -330,8 +330,10 @@ function syncHarness() {
   if (hint) $('harness-note').insertAdjacentHTML('beforeend',btn('attach','',icon('plus')+'Attach files','note-action'));
   return !!hint;
 }
+// Last known name for each attachment, so a source deleted elsewhere stays recognizable.
+const attachedNames = new Map();
 function compose() {
-  attached = attached.filter((id) => state.files.some((f) => f.id === id));
+  // Keep IDs whose source was deleted elsewhere. Only Remove detaches them.
 
   $('modelname').textContent = display(model);
   $('models').title = 'Choose a model · ' + display(model);
@@ -341,17 +343,19 @@ function compose() {
     state.prefs.cloud === 'off' ? icon('lock') + 'Local only' : icon('cloud') + 'Ask before cloud';
   $('permission').title = state.prefs.cloud === 'off' ? 'Local only' : 'Ask before cloud';
   $('permission').setAttribute('aria-label', $('permission').title);
-  $('attached').innerHTML = state.files
-    .filter((f) => attached.includes(f.id))
-    .map((f) =>
-      btn(
-        'detach',
-        f.id,
-        icon('file') + '<span class="cut">' + e(f.name) + '</span>' + icon('x'),
-        'chip',
-        'Remove ' + f.name,
-      ),
-    )
+  // Selection order, matching Compare and the submitted file list.
+  $('attached').innerHTML = attached
+    .map((id) => {
+      const f = state.files.find((file) => file.id === id);
+      if (f) {
+        attachedNames.set(id, f.name);
+        return btn('detach', id, icon('file') + '<span class="cut">' + e(f.name) + '</span>' + icon('x'),
+          'chip', 'Remove ' + f.name);
+      }
+      const name = attachedNames.get(id) || 'Deleted file';
+      return btn('detach', id, icon('file') + '<span class="cut">' + e(name) + '</span> · Unavailable' + icon('x'),
+        'chip missing', 'Remove unavailable file ' + name);
+    })
     .join('');
   updateComposer();
 }

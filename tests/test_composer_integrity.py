@@ -1,0 +1,111 @@
+"""Exercise the shipped composer with synthetic sync snapshots and no network."""
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+
+@unittest.skipUnless(shutil.which("node"), "Node is optional")
+class ComposerIntegrityTests(unittest.TestCase):
+    def check_client(self, case):
+        subprocess.run(
+            ["node", "-e", CLIENT, case],
+            cwd=Path(__file__).resolve().parents[1] / "web",
+            check=True, timeout=15,
+        )
+
+    def test_compare_displays_files_in_submission_order(self):
+        self.check_client("order")
+
+    def test_another_device_removing_a_source_cannot_silently_change_a_draft(self):
+        self.check_client("removal")
+
+    def test_auto_respects_local_hold_even_with_a_cloud_key(self):
+        for case in ("cooling", "memory"):
+            with self.subTest(case=case):
+                self.check_client(case)
+
+
+CLIENT = r"""
+const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
+const elements = {}, submissions = [];
+const el = id => elements[id] ??= {
+  id, value:'', hidden:true, style:{}, dataset:{}, classList:{toggle(){},add(){},remove(){}},
+  addEventListener(event,fn){this['on'+event]=fn}, querySelector:()=>el('button'), querySelectorAll:()=>[],
+  focus(){}, blur(){}, contains:()=>false, setAttribute(){}, insertAdjacentHTML(){}, replaceChildren(){},
+  close(){this.open=false}, showModal(){this.open=true},
+};
+const context = vm.createContext({
+  document: {
+    hidden:false, getElementById:id=>id==='torus' ? null : el(id),
+    querySelector:()=>el('main'),querySelectorAll:()=>[],addEventListener(){},
+  },
+  window:{history:{pushState(){},replaceState(){}},addEventListener(){}},
+  navigator:{platform:'Mac'}, location:{hash:''}, matchMedia:()=>({addEventListener(){}}),
+  performance:{now:()=>16000},setTimeout(){},clearTimeout(){}, confirm:()=>false,
+  crypto:require('node:crypto').webcrypto,
+});
+const run = src => vm.runInContext(src, context);
+for (const file of ['app.js','workspace.js','actions.js']) run(fs.readFileSync(file,'utf8'));
+// Labels and controls are rendered by the real composer. Omit unrelated page sections.
+context.render = () => run('compose()');
+const first={id:'a'.repeat(32), name:'A.txt', size:3}, second={id:'b'.repeat(32),name:'B.txt',size:3};
+let serial = 0;
+const state = {
+  files:[second, first], chats:[], jobs:[], events:[], prefs:{cloud:'ask',stream:true},
+  inventory:{models:[{name:'local:1b',size:500000000,loaded:false}],cloud:['openai'],online:true},
+  harnesses:[{id:'direct',name:'Direct',min_files:0},{id:'compare',name:'Compare',min_files:2}],
+  compute:{recommended:'local:1b',paused:false,fits:{'local:1b':{blocked:''}}},
+};
+context.fetch = async (url, opts) => {
+  if (url === '/api/submit') {
+    submissions.push(JSON.parse(opts.body));
+    throw Error('End of isolated test request');
+  }
+  assert.equal(url,'/api/sync');
+  return {ok:true,json:async()=>({revision:String(++serial), state:JSON.parse(JSON.stringify(state)), turns:[]})};
+};
+const sync = () => run('refresh(true)');
+const attach = file => run("action('usefile','"+file.id+"')");
+const type = text => {el('prompt').value=text; el('prompt').oninput()};
+const submit = () => el('ask').onsubmit({preventDefault(){}});
+(async()=>{
+  const mode = process.argv[1];
+  await sync();
+  type('Review this');
+  assert.equal(el('send').disabled, false);
+  if (mode === 'order') {
+    await attach(first); await attach(second);
+    run("pickHarness('compare')");
+    const chips = el('attached').innerHTML;
+    assert(chips.includes(first.name) && chips.includes(second.name));
+    await submit();
+    assert.equal(submissions.length, 1);
+    const displayed = [first, second].sort((a,b)=>chips.indexOf(a.name)-chips.indexOf(b.name));
+    assert.deepEqual(submissions[0].files, displayed.map(f=>f.id), 'Compare must number sources as displayed');
+  } else if (mode === 'removal') {
+    await attach(first);
+    type('Summarize my attachment');
+    assert.equal(el('send').disabled, false);
+    state.files = [second];
+    await sync();
+    await submit();
+    assert.equal(submissions.length, 0, 'Missing sources require a deliberate choice before submission');
+    assert.equal(el('prompt').value,'Summarize my attachment');
+  } else {
+    if (mode === 'cooling') state.compute.paused=true;
+    else {
+      assert.equal(mode,'memory');
+      state.compute.recommended=null;
+      state.compute.fits['local:1b'].blocked='Low available memory.';
+    }
+    await sync();
+    assert.equal(el('send').disabled,true,'Short Auto requests require local admission when a model is installed');
+    await run("action('use','openai')");
+    assert.equal(el('send').disabled,false,'Explicit cloud review remains available');
+    await run("action('use','search')");
+    await attach(first);
+    assert.equal(el('send').disabled,false,'Local file search does not require inference');
+  }
+})().catch(err=>{console.error(err);process.exitCode=1});
+"""

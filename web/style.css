@@ -1556,3 +1556,25 @@ pre {
   .model-download:only-child .model-fit { grid-area: 1 / 2 / 4; margin: 0; }
   .model-download:only-child button { grid-area: 1 / 3 / 4; }
 }
+
+/* Keep the transcript and Send reachable with a landscape keyboard or several sources. */
+@media (max-height: 515px) {
+  main:not(.home) #composer {
+    max-height: calc(100dvh - 136px);
+    overflow: auto;
+    flex: none;
+  }
+  #attached {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+  #attached .chip {
+    flex: none;
+    max-width: min(90%, 260px);
+  }
+  #prompt {
+    max-height: 60px;
+  }
+}
