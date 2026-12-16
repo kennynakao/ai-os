@@ -5,6 +5,7 @@ from http.client import HTTPException
 import json
 import os
 import re
+import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -102,14 +103,87 @@ def _tags():
     ]
 
 
+# Chat capability by content digest. /show runs at most once per installed
+# digest, so periodic inventory refreshes stay at two cheap local calls.
+_CAPS = {}
+_CAPS_MAX = 256
+# Used only when Ollama gives no digest or /show is unavailable.
+_EMBED_FAMILIES = {"bert", "nomic-bert", "xlm-roberta", "jina-bert", "jina-bert-v2"}
+
+
+def _key_for_capabilities(entry):
+    digest = entry.get("digest")
+    if isinstance(digest, str) and digest:
+        return digest
+    # Older servers can omit the digest. Never cache a guess indefinitely.
+    return (entry["name"], str(entry.get("modified_at")), str(entry.get("size")))
+
+
+def _remember(entry, meta):
+    """Record the verified capabilities of one installed digest. Returns (chat, capabilities)."""
+    caps = meta.get("capabilities") or entry.get("capabilities")
+    caps = tuple(c for c in caps if isinstance(c, str)) if isinstance(caps, list) else ()
+    result = ("completion" in caps, caps) if caps else _guess(entry)
+    if _remote(meta):
+        result = (False, caps)
+    key = _key_for_capabilities(entry)
+    if len(_CAPS) >= _CAPS_MAX:
+        _CAPS.clear()
+    _CAPS[key] = (time.monotonic(), result)
+    return result
+
+
+def _guess(entry):
+    """Fallback without a verified digest. A wrong guess is still rejected at chat time."""
+    details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+    families = details.get("families") if isinstance(details.get("families"), list) else []
+    names = {str(f).lower() for f in [details.get("family"), *families] if f}
+    if "embed" in entry["name"].lower() or (names and names <= _EMBED_FAMILIES):
+        return False, ("embedding",)
+    return True, ()
+
+
+def _capabilities(entry):
+    key = _key_for_capabilities(entry)
+    cached = _CAPS.get(key)
+    if cached and (isinstance(key, str) or time.monotonic() - cached[0] < 60):
+        return cached[1]
+    if isinstance(entry.get("capabilities"), list) and entry["capabilities"]:
+        return _remember(entry, entry)
+    if not isinstance(key, str):
+        return _guess(entry)
+    try:
+        return _remember(entry, _local("show", {"model": entry["name"]}, timeout=5))
+    except ProviderError:
+        return _guess(entry)  # Not cached. Retry on a later refresh.
+
+
 def inventory():
-    """Read local inventory only. Cloud availability indicates configuration, not login."""
+    """Read local inventory only. Cloud availability indicates configuration, not login.
+
+    ``models`` lists only chat-capable local models, so every chat and agent
+    selector, Auto and the router share one filter. Installed models that
+    cannot chat (for example embedding models) are listed under ``other``.
+    """
     result = {"cloud": [name for name in _CLOUD if _key(name)], "models": [], "online": False}
     try:
         entries = _tags()
     except ProviderError:
         return result
     result["online"] = True
+    other = []
+    chat_entries = []
+    for entry in entries:
+        chat, caps = _capabilities(entry)
+        if chat:
+            chat_entries.append(entry)
+        else:
+            size = entry.get("size")
+            other.append({"name": entry["name"], "size": size if isinstance(size, int) else 0,
+                          "capabilities": list(caps)})
+    entries = chat_entries
+    if other:
+        result["other"] = other
     try:
         loaded = {
             m["name"]: m for m in _local("ps").get("models", [])
@@ -147,14 +221,16 @@ def _check(cancel):
 
 
 def _check_local(name):
-    if not _local_name(name) or not any(m["name"] == name for m in _tags()):
+    entry = next((m for m in _tags() if m["name"] == name), None) if _local_name(name) else None
+    if entry is None:
         raise ProviderError("Select an installed local Ollama model.")
     # An ordinary-looking name can alias a cloud model. Check before sending
     # any messages, including when the model was already listed in inventory.
     meta = _local("show", {"model": name}, timeout=15)
+    can_chat, _ = _remember(entry, meta)
     if _remote(meta):
         raise ProviderError("Remote Ollama aliases cannot be used as local models.")
-    if meta.get("capabilities") and "completion" not in meta["capabilities"]:
+    if not can_chat:
         raise ProviderError("The selected Ollama model does not support chat.")
     return meta
 
@@ -279,6 +355,10 @@ def _final(provider, obj):
                 yield part["text"]
 
 
+class _Notice(str):
+    """A status line appended to visible text. Never counts as an answer."""
+
+
 def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None):
     if model not in _CLOUD:
         for raw in response if stream else [response.read()]:
@@ -302,7 +382,9 @@ def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None
                     note = f"Reached the {limit}-token output limit. Ask me to continue."
                     if report:
                         report("limit", note)
-                    yield f"\n\n[{note}]"
+                    if usage is not None:
+                        usage["incomplete"] = True
+                    yield _Notice(f"\n\n[{note}]")
                 return
     elif not stream:
         yield from _final(model, _decode(response.read()))
@@ -310,6 +392,7 @@ def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None
     else:
         for event in _sse(response):
             _check(cancel)
+            yield ""  # Lets the caller's tick run during hidden reasoning events.
             kind = event.get("type")
             if kind in ("error", "response.failed", "response.incomplete"):
                 raise ProviderError("Cloud generation did not complete.")
@@ -327,9 +410,19 @@ def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None
     raise ProviderError("Response ended before the provider confirmed completion.")
 
 
-def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage=None):
-    """Dispatch exactly one generation. Only visible text reaches the caller."""
+def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage=None,
+         tick=None):
+    """Dispatch exactly one generation. Only visible text reaches the caller.
+
+    ``tick`` is called with no arguments for each received chunk that is not
+    passed to ``emit``, including hidden reasoning chunks. When given, the
+    request streams on the wire even if ``stream`` is False, so progress,
+    thermal and cancellation checks run mid-response while visible text is
+    still buffered into one finished reply. Every provider here streams, so
+    none needs a buffered fallback.
+    """
     _check(cancel)
+    wire = bool(stream) or tick is not None
     if not isinstance(model, str) or not isinstance(messages, list) or not messages:
         raise ProviderError("A model and messages are required.")
     clean = []
@@ -343,7 +436,7 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage
         clean.append({"role": msg["role"], "content": msg["content"]})
     limit = None
     if model in _CLOUD:
-        url, body, headers = _cloud_request(model, clean, bool(stream))
+        url, body, headers = _cloud_request(model, clean, wire)
     else:
         meta = _check_local(model)
         info = meta.get("model_info")
@@ -354,7 +447,7 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage
         url, headers = _OLLAMA + "chat", {}
         body = {
             "model": model,
-            "stream": bool(stream),
+            "stream": wire,
             "messages": clean,
             "options": {"num_ctx": 4096},
         }
@@ -374,16 +467,30 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage
                 body["think"] = False
     _check(cancel)
     parts = []
+    visible = False
+    notice = False
     with _open(url, body, headers) as response:
-        for part in _chunks(model, response, stream, cancel, limit, report, usage):
+        for part in _chunks(model, response, wire, cancel, limit, report, usage):
             _check(cancel)
             if not isinstance(part, str):
                 raise ProviderError("Received invalid message content.")
             if part:
                 parts.append(part)
-                if stream:
-                    emit(part)
+                if isinstance(part, _Notice):
+                    notice = True
+                elif part.strip():
+                    visible = True
+            if part and stream:
+                emit(part)
+            elif tick is not None:
+                tick()
     _check(cancel)
-    if not parts:
+    if not visible:
+        # A limit notice or whitespace alone is never a completed answer.
+        if notice:
+            raise ProviderError(
+                "The model reached its output limit before writing a visible answer. "
+                "Try a shorter request, or use a model that answers without long reasoning."
+            )
         raise ProviderError("Provider returned no text.")
     return "".join(parts)

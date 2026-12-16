@@ -68,6 +68,12 @@ def suggestions(hw, installed):
     return cards
 
 
+def chat_capable(model):
+    caps = model.get("capabilities")
+    return model.get("chat", True) is not False and (
+        not isinstance(caps, list) or not caps or "completion" in caps)
+
+
 def rank(model, mode, small):
     # Prefer native sparse models only when requested or when a known small MoE
     # is already loaded and fits with headroom for OS and context. Unknown sparse
@@ -109,7 +115,9 @@ class Governor:
                 else "Compact settings for this device." if small
                 else "Thermal readings unavailable. Using compact settings." if thermal == "unknown"
                 else "Room for a longer conversation.")
-        models = inventory["models"]
+        # Rank only chat-capable models. providers.inventory already filters;
+        # this also covers callers that pass an annotated model list.
+        models = [m for m in inventory["models"] if chat_capable(m)]
         fits = {m["name"]: memory_check(m, hw) for m in models}
         eligible = [m for m in models if not fits[m["name"]]["blocked"]]
         best = min(eligible, key=lambda m: rank(m, mode, small or mode == 'eco'), default=None)
@@ -129,15 +137,19 @@ class Governor:
         if not chosen:
             raise ValueError("No installed model fits the current memory estimate. "
                              "Free memory, choose a smaller model or use File search.")
-        fit = plan["fits"][chosen]
+        fit = plan["fits"].get(chosen)
+        if fit is None:
+            raise ValueError("That model cannot chat. Choose an installed chat model or Auto.")
         if fit["blocked"]:
             raise ValueError(fit["blocked"])
         return chosen
 
 
 def input_limit(plan):
-    # Character budget only for file excerpt selection and pruning old pairs.
-    # Never truncate the current question or a draft for editing.
+    # Character budget for the complete first user message (harness text,
+    # labelled excerpts and the question) and for pruning old pairs.
+    # Never truncate the current question or a draft for editing; refuse
+    # before a job is created instead. See harnesses.prepare and direct.
     return 3000 if plan["economy"] else 8000
 
 

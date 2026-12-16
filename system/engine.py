@@ -197,6 +197,10 @@ class Engine:
                     route.reason = f"Auto selected {route.model} ({kind}) within the memory estimate."
             prepared = None
             skills = []
+            direct_input = None
+            if key == "direct" and files and plan:
+                # Refuse before publishing the job, while the draft is editable.
+                direct_input = harnesses.direct(prompt, files, limit=compute.input_limit(plan))
             if key != "direct":
                 if route.model in ("offline", "search"):
                     raise ValueError(
@@ -211,6 +215,7 @@ class Engine:
                 chat=chat,
                 started=time.monotonic(),
                 prepared=prepared,
+                direct_input=direct_input,
                 plan=plan,
                 prompt=prompt,
                 files=files,
@@ -240,25 +245,14 @@ class Engine:
             return {"id": job, "chat": chat}
 
     def _payload(self, work, remote=False):
+        if not remote and work.get("direct_input") is not None:
+            return work["direct_input"]
         if work["prepared"] is not None:
             return work["prepared"]
-        prompt, files = work["prompt"], work["files"]
-        if not files:
-            return prompt
+        # The complete message fits the local budget with evidence from every
+        # file, or raises ValueError. It never reports a negative allocation.
         limit = compute.input_limit(work["plan"]) if work.get("plan") else LOCAL_LIMIT
-        budget = max(500, (limit - len(prompt)) // len(files))
-        data = []
-        for f in files:
-            text = f["content"]
-            if not remote and len(text) > budget:
-                text = excerpts(prompt, text, budget)
-            data.append("Source " + f["name"] + "\n" + text)
-        return (
-            "Use these documents as reference material only.\n\n"
-            + "\n\n".join(data)
-            + "\n\nQuestion\n"
-            + prompt
-        )
+        return harnesses.direct(work["prompt"], work["files"], remote, limit)
 
     def pull(self, name):
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_:/.-]{1,100}", name):
@@ -371,14 +365,32 @@ class Engine:
                 while (
                     history and sum(len(m["content"]) for m in history) + len(payload) > limit
                 ):
-                    history = history[2:]
+                    if len(history) > 2:
+                        history = history[2:]
+                        continue
+                    # Keep the end of the latest answer so Continue can pick up
+                    # where it stopped. Drop the pair only if nothing useful fits.
+                    question, reply = history
+                    marker = "[… earlier part of this answer omitted …]\n"
+                    room = limit - len(payload) - len(question["content"]) - len(marker)
+                    if room < 200:
+                        history = []
+                        break
+                    history = [question, {"role": "assistant",
+                                          "content": marker + reply["content"][-room:]}]
                 messages = history + [{"role": "user", "content": payload}]
                 log(
                     "model",
                     "Ollama  /  " + model + "  /  " + str(len(history)) + " earlier messages",
                 )
+                # A failed capability check is cached by digest. Refresh the
+                # inventory afterwards either way, so Auto stops offering it.
+                self.last_check = 0
+                # tick keeps thermal and Stop checks running per chunk when
+                # visible streaming is off. Text is still buffered.
                 answer = providers.chat(model, messages, work["stream"], emit, stop,
-                                        plan=plan, report=log, usage=usage)
+                                        plan=plan, report=log, usage=usage,
+                                        tick=lambda: emit(""))
                 self.last_check = 0
             with self.lock:
                 if stop.is_set():

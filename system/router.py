@@ -14,7 +14,12 @@ class Route:
 
 
 def decide(preference, inventory, prefs, size, has_file):
-    installed = sorted(inventory["models"], key=lambda m: (not m["loaded"], m["size"]))
+    # providers.inventory lists only chat models. Also drop any annotated
+    # non-chat entry so a pinned or Auto route never names one.
+    installed = sorted(
+        (m for m in inventory["models"] if m.get("chat", True) is not False),
+        key=lambda m: (not m.get("loaded"), m.get("size", 0)),
+    )
     allowed = [k for k in inventory["cloud"] if prefs["cloud"] == "ask" and k in CLOUD]
     if preference == "search":
         if not has_file:
@@ -73,6 +78,7 @@ def excerpts(question, content, budget):
         for i, line in enumerate(content.splitlines(), 1)
         if line.strip()
         for j in range(0, len(line), 450)
+        if line[j : j + 450].strip()
     ]
     parts.sort(key=lambda item: -len(words(item[1]) & query))
     lines, used = [], 0

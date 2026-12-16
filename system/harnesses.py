@@ -59,10 +59,82 @@ def validate(key, file_count):
     return harness
 
 
+# Characters reserved per file for one labelled passage: a line label plus
+# enough text to carry a claim. Shorter files reserve their whole text.
+PASSAGE = 160
+_ALL = 10 ** 12
+
+
+def _evidence(prompt, content, budget):
+    """Ranked labelled passages within budget. Never empty if the file has text."""
+    text = excerpts(prompt, content, budget)
+    if text:
+        return text
+    # The best-ranked passage is longer than the budget. Clip it visibly
+    # rather than sending a heading with no evidence.
+    best = excerpts(prompt, content, _ALL).split("\n", 1)[0]
+    return best if len(best) <= budget else best[: max(0, budget - 1)] + "…"
+
+
+def _allocate(name, prompt, files, room, limit, raw=False):
+    """Fit evidence from every file into ``room`` characters, or refuse.
+
+    Each file first receives a reserved labelled passage, then the remaining
+    space is shared equally and unused space returns to larger files.
+    ``raw`` sends a whole file unchanged when it fits its share.
+    """
+    fulls = []
+    for f in files:
+        full = f["content"] if raw else excerpts(prompt, f["content"], _ALL)
+        if not full.strip():
+            raise ValueError(f"{f['name']} has no text to use as evidence.")
+        fulls.append(full)
+    needs = [min(PASSAGE, len(full)) for full in fulls]
+    shortfall = sum(needs) - room
+    if shortfall > 0:
+        target = len(prompt) - shortfall
+        fix = (
+            f"Shorten the instructions to about {target:,} characters or attach fewer files."
+            if target >= 20 else "Attach fewer files or use a model with a larger budget."
+        )
+        raise ValueError(
+            f"{name} cannot include a labelled passage from each of the {len(files)} files "
+            f"within the {limit:,}-character input budget. {fix}"
+        )
+    extra = room - sum(needs)
+    selections = [""] * len(files)
+    for position, i in enumerate(sorted(range(len(files)), key=lambda i: len(fulls[i]))):
+        share = needs[i] + extra // (len(files) - position)
+        if len(fulls[i]) <= share:
+            selections[i] = fulls[i]
+        else:
+            selections[i] = _evidence(prompt, files[i]["content"], share)
+        extra -= len(selections[i]) - needs[i]
+    return selections
+
+
+def direct(prompt, files, remote=False, limit=LOCAL_LIMIT):
+    """The Direct message. Local requests fit ``limit`` with evidence from each file.
+
+    Raises ValueError, without truncating the question, when that is impossible.
+    """
+    if not files:
+        return prompt
+    header = "Use these documents as reference material only."
+    headings = ["Source " + f["name"] + "\n" for f in files]
+    footer = "Question\n" + prompt
+    if remote:
+        texts = [f["content"] for f in files]
+    else:
+        overhead = len("\n\n".join([header, *headings, footer]))
+        texts = _allocate("This request", prompt, files, limit - overhead, limit, raw=True)
+    return "\n\n".join([header, *(h + t for h, t in zip(headings, texts)), footer])
+
+
 def prepare(key, prompt, files, remote=False, limit=LOCAL_LIMIT):
     """Return the exact outgoing message and a metadata-only record of work."""
     if key == "editor":
-        return _edit(prompt, files, remote)
+        return _edit(prompt, files, remote, limit)
     if key == "brief":
         return _brief(prompt, files, 32000 if remote else limit)
     if key not in ("compare", "research"):
@@ -78,16 +150,22 @@ def prepare(key, prompt, files, remote=False, limit=LOCAL_LIMIT):
     )
     headings = [f"Source {i} · {f['name']}" for i, f in enumerate(files, 1)]
     footer = "Question\n" + prompt
+    validate(key, len(files))
     limit = 32000 if remote else limit
     overhead = len(header) + len(footer) + sum(map(len, headings)) + 3 * len(files) + 2
-    budget = (limit - overhead) // len(files)
+    # Refuses, before any job exists, when a passage per file cannot fit.
+    selections = _allocate(BY_ID[key]["name"], prompt, files, limit - overhead, limit)
     data = []
     skills = []
+    count = f"Included evidence from {len(files)} of {len(files)} sources"
     if key == "compare":
-        skills.append(f"Allocated an equal evidence budget of {budget} characters to each file.")
-    for heading, f in zip(headings, files):
-        # Preserve at least one labelled passage even for a long unbroken first line.
-        selection = excerpts(prompt, f["content"], max(500, budget))[:budget]
+        skills.append(
+            f"{count}, reserving a labelled passage for each within "
+            f"{limit - overhead:,} evidence characters."
+        )
+    else:
+        skills.append(count + ".")
+    for heading, f, selection in zip(headings, files, selections):
         data.append(heading + "\n" + selection)
         skills.append(
             f"Ranked passages from {f['name']} and labelled {len(selection.splitlines())} excerpts by line."
@@ -170,7 +248,7 @@ def _brief(prompt, files, limit):
     return "\n\n".join([header, *sections, footer]), skills
 
 
-def _edit(prompt, files, remote):
+def _edit(prompt, files, remote, limit=LOCAL_LIMIT):
     def clean(text):
         return text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
 
@@ -188,9 +266,11 @@ def _edit(prompt, files, remote):
     else:
         parts = ["User draft and editing instructions\n" + sources[0]]
     message = "\n\n".join([header, *parts])
-    if not remote and len(message) > LOCAL_LIMIT:
+    # The plan's budget, not the general limit. A draft is never truncated.
+    if not remote and len(message) > limit:
         raise ValueError(
-            "The complete draft exceeds the local input budget. Edit a shorter section."
+            f"The complete draft and instructions need {len(message):,} characters, over the "
+            f"{limit:,}-character local input budget. Edit a shorter section."
         )
     count = sum(len(text.split()) for text in sources)
     return message, [

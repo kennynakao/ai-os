@@ -202,18 +202,39 @@ class Store:
             return dict(total=dict(total), recent=[dict(row) for row in recent])
 
     def history(self, chat):
+        import re
+
+        # Status lines added after a capped answer are for the reader, not the model.
+        notice = re.compile(r"\s*\[Reached the \d+-token output limit\. Ask me to continue\.\]\s*\Z")
+
+        def clip(text, size):
+            # Keep the start and, most importantly for Continue, the end.
+            if len(text) <= size:
+                return text
+            marker = "\n[… {:,} characters omitted …]\n".format(len(text) - size)
+            head = size // 3
+            tail = size - head - len(marker)
+            return text[:head] + marker + text[len(text) - tail:]
+
         with self.connect() as db:
             pairs = db.execute(
                 """SELECT question, answer FROM jobs WHERE chat=?
               AND kind='chat' AND status='done' ORDER BY created DESC LIMIT 4""",
                 (chat,),
             ).fetchall()
-            # An older attachment is never silently reopened for a follow-up.
-            return [
-                {"role": role, "content": row[key][:1200]}
-                for row in reversed(pairs)
-                for key, role in [("question", "user"), ("answer", "assistant")]
-            ]
+        turns = []
+        for row in reversed(pairs):
+            answer = notice.sub("", row["answer"] or "")
+            if not answer.strip():
+                continue  # An empty visible answer is never a completed turn.
+            turns.append([row["question"] or "", answer])
+        # An older attachment is never silently reopened for a follow-up.
+        return [
+            {"role": role, "content": clip(text, 4000 if n == len(turns) - 1 and role ==
+                                           "assistant" else 1200)}
+            for n, pair in enumerate(turns)
+            for role, text in zip(("user", "assistant"), pair)
+        ]
 
     def edit_chat(self, chat, changes):
         if not changes or set(changes) - {"title", "pinned"}:
