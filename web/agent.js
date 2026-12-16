@@ -63,6 +63,8 @@
           <div class="line"><strong id="agent-setup"></strong>
             <progress id="agent-progress" aria-label="Qwen download" max="100" hidden></progress></div>
           <small id="agent-message"></small>
+          <button id="agent-setup-retry" type="button" hidden>Retry setup</button>
+          <button id="agent-setup-cancel" type="button" hidden>Cancel setup</button>
           <small id="agent-tools"></small>
           <small>Agent folder <bdi id="agent-root"></bdi></small>
         </div>
@@ -147,6 +149,7 @@
 
     function controls() {
       refresh.disabled = busy;
+      field('setup-retry').disabled = field('setup-cancel').disabled = busy || stale;
       trashOpen.disabled = busy;
       const blocked = busy || stale;
       undo.disabled = blocked || !turn?.undo;
@@ -174,6 +177,8 @@
       field('info').hidden = false;
       field('setup').textContent = 'Qwen helper · ' + setup.state;
       field('message').textContent = setup.message;
+      field('setup-retry').hidden = !['failed', 'deferred', 'unavailable'].includes(setup.state);
+      field('setup-cancel').hidden = !['checking', 'downloading'].includes(setup.state);
       const progress = field('progress');
       progress.hidden = setup.state !== 'downloading';
       if (Number.isFinite(setup.progress)) progress.value = setup.progress;
@@ -201,7 +206,7 @@
         }
         model.value = models.includes(selection) ? selection : models[0] || '';
         field('status').textContent = models.length ? 'Ready to plan' : 'Waiting for a local model';
-        if (!models.length && ['downloading', 'checking', 'external'].includes(setup.state)) {
+        if (['downloading', 'checking'].includes(setup.state) || (!models.length && setup.state === 'external')) {
           timer = setTimeout(() => request('status'), 3000);
         }
         return;
@@ -268,6 +273,7 @@
     }
 
     const messages = {
+      'setup-retry': 'Restarting helper setup…', 'setup-cancel': 'Stopping setup…',
       status: 'Checking local agent…', plan: 'Planning locally…', approve: 'Running this step…',
       next: 'Planning the next step…', cancel: 'Clearing goal…',
       trash: 'Loading Trash…', restore: 'Restoring from Trash…', undo: 'Undoing edit…',
@@ -304,6 +310,10 @@
       if (!plan.disabled) request('plan', {goal: goal.value.trim(), model: model.value});
     });
     refresh.addEventListener('click', () => request('status'));
+    field('setup-retry').addEventListener('click', () => request('setup-retry'));
+    field('setup-cancel').addEventListener('click', () => {
+      if (confirm('Stop helper setup? This also cancels a shared Library download.')) request('setup-cancel');
+    });
     trashOpen.addEventListener('click', () => {
       if (!trashOpen.disabled) request('trash');
     });

@@ -347,6 +347,30 @@ class LocalAgentTests(unittest.TestCase):
         self.assertIn("MARKER-BETA", self.prompt())
         self.assertIn('[source "a.txt" complete]', self.prompt())
 
+    def test_one_sentence_request_keeps_quoted_filename_and_uses_approved_source(self):
+        self.file.parent.mkdir()
+        (self.file.parent / "weekly  notes.txt").write_text("Meeting moved. It is on Monday.")
+        read = self.goal('Summarize "weekly  notes.txt" in one sentence.', {"answer": "We meet Monday."})
+        self.assertEqual(read["arguments"]["path"], "weekly  notes.txt")
+        self.infer.assert_not_called()
+        done = self.step("next", self.step("approve", read))
+        self.assertEqual(done["answer"], "We meet Monday.")
+        self.assertIn("one short sentence", self.prompt())
+        self.assertIn("Meeting moved.", self.prompt())
+
+    def test_retry_and_cancel_are_bound_to_setup_state(self):
+        helper = self.agent.helper = Mock()
+        helper.status.return_value = {"state": "failed"}
+        self.change("setup-retry", {})
+        helper.retry.assert_called_once_with()
+        with self.assertRaises(ValueError):
+            self.change("setup-cancel", {})
+        helper.status.return_value = {"state": "downloading"}
+        self.change("setup-cancel", {})
+        helper.cancel.assert_called_once_with()
+        with self.assertRaises(ValueError):
+            self.change("setup-retry", {})
+
     def test_routed_summary_uses_file_text(self):
         self.file.parent.mkdir()
         (self.file.parent / "notes.txt").write_text("MARKER-NOTES meeting moved to Friday")

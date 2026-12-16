@@ -55,6 +55,18 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("must-not-leave", self.log.getvalue())
         return helper.status()
 
+    def test_thread_start_failure_preserves_workspace_and_can_retry(self):
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("no threads")):
+            helper = setup.start(self.home)
+            self.assertEqual(helper.status()["state"], "failed")
+            self.assertTrue(helper.retry())
+            self.assertEqual(helper.status()["state"], "failed")
+            self.assertEqual(self.pulls, 0)
+        self.assertTrue(helper.retry())
+        helper.thread.join(3)
+        self.assertEqual(helper.status()["state"], "ready")
+        self.assertEqual(self.pulls, 1)
+
     def test_new_install_then_restart_reuses_verified_model(self):
         status = self._run()
         self.assertEqual(status["state"], "ready")

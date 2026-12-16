@@ -83,3 +83,27 @@ class LegacyCapabilityTests(unittest.TestCase):
         with self.assertRaises(providers.ProviderError):
             providers._check_local(entry["name"])
         self.assertEqual(providers.inventory()["models"], [])
+
+    def test_many_slow_metadata_probes_share_one_inventory_budget(self):
+        models = [dict(name=f"model-{n}", digest=f"d{n}") for n in range(20)]
+        models[-1]["capabilities"] = ["embedding"]
+        clock = [100.0]
+        probes = []
+
+        def slow(path, body=None, **kwargs):
+            if path == "tags":
+                return {"models": models}
+            if path == "ps":
+                return {}
+            self.assertEqual(path, "show")
+            probes.append(body["model"])
+            clock[0] += kwargs["timeout"]
+            raise providers.ProviderError("slow")
+
+        with patch.dict(providers._CAPS, clear=True), patch.object(providers, "_local", side_effect=slow), \
+             patch.object(providers.time, "monotonic", side_effect=lambda: clock[0]):
+            result = providers.inventory()
+        self.assertEqual(probes, ["model-0"])
+        self.assertLessEqual(clock[0] - 100, 2)
+        self.assertEqual(len(result["models"]), 19)
+        self.assertEqual(result["other"][0]["name"], "model-19")

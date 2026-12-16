@@ -26,6 +26,6 @@ Before requesting the model, setup checks for 1 GiB of free space. This is an es
 
 ## Recovery and verification
 
-If Ollama is still starting, setup checks again after 3, 12 and 15 seconds. A registry or download failure waits for the next launch. Resolve any reported issue and restart. On a machine with Ollama already running, `python3 -B -m system.helper_setup` retries immediately and waits for the result.
+If Ollama is still starting, setup checks again after 3, 12 and 15 seconds. After resolving a download or startup problem, open **Agent** and choose **Retry setup**. Use **Cancel setup** to stop a pending transfer. When Library and the helper share the same download, cancelling it stops the transfer for both. Restart the app to pick up changes to connection flags. On a machine with Ollama already running, `python3 -B -m system.helper_setup` retries immediately and waits for the result.
 
 An existing cloud alias or incompatible model with the same name fails verification. The installer does not replace it. Inspect the library before making any changes. After installation, you can check the model using the [local chat test](ollama.md#quick-test). The small model can make mistakes. Review proposed actions before approving them.

@@ -143,17 +143,18 @@ def _guess(entry):
     return True, ()
 
 
-def _capabilities(entry):
+def _capabilities(entry, deadline):
     key = _key_for_capabilities(entry)
     cached = _CAPS.get(key)
     if cached and (isinstance(key, str) or time.monotonic() - cached[0] < 60):
         return cached[1]
     if isinstance(entry.get("capabilities"), list) and entry["capabilities"]:
         return _remember(entry, entry)
-    if not isinstance(key, str):
+    remaining = deadline - time.monotonic()
+    if not isinstance(key, str) or remaining < 0.01:
         return _guess(entry)
     try:
-        return _remember(entry, _local("show", {"model": entry["name"]}, timeout=5))
+        return _remember(entry, _local("show", {"model": entry["name"]}, timeout=remaining))
     except ProviderError:
         return _guess(entry)  # Not cached. Retry on a later refresh.
 
@@ -173,8 +174,11 @@ def inventory():
     result["online"] = True
     other = []
     chat_entries = []
+    # A large library shares one probe budget. Dispatch still verifies each
+    # selected model with _check_local before sending any prompt.
+    deadline = time.monotonic() + 2
     for entry in entries:
-        chat, caps = _capabilities(entry)
+        chat, caps = _capabilities(entry, deadline)
         if chat:
             chat_entries.append(entry)
         else:

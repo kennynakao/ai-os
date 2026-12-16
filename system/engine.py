@@ -135,6 +135,11 @@ class Engine:
             inventory = self.inventory()
         with self.lock:
             state = self.store.state()
+            if self._unsettled:
+                state["storage_warning"] = (
+                    "Some results are only in memory. Free disk space and keep this workspace "
+                    "open while it retries saving."
+                )
             modes = harness_modes(state["events"])
             for item in state["jobs"]:
                 if item["kind"] == "chat":

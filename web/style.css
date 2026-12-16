@@ -1479,7 +1479,7 @@ pre {
   font-size: 22px;
 }
 #drop .svg { width: 38px; height: 38px; }
-#network { padding: 5px 16px; font-size: 13px; background: #403633; text-align: center; }
+#storage-warning, #network { padding: 5px 16px; font-size: 13px; background: #403633; text-align: center; }
 #network button { text-decoration: underline; }
 #extras { align-items: center; min-height: 28px; }
 #harness-note {

@@ -311,8 +311,18 @@ class HelperSetup:
             self._stop = threading.Event()
             self._status.update(state="checking", message="Checking local Ollama.", progress=None)
             self.thread = threading.Thread(target=self._run, name="local-helper-setup", daemon=True)
-        self.thread.start()
+            self._start_locked()
         return True
+
+    def _start_locked(self):
+        # Serialize publication and launch so a second Retry cannot replace
+        # a thread that hasn't started yet. Leave the workspace usable if
+        # the host temporarily cannot create another thread.
+        try:
+            self.thread.start()
+        except RuntimeError:
+            self._status.update(state="failed", message="Could not start setup. Free resources and retry.",
+                                progress=None)
 
     def _guest(self):
         # A late VM relay can still come up. Never leave a dead relay as "external".
@@ -384,7 +394,8 @@ class HelperSetup:
 def start(install=None):
     """Call only from normal app startup, never for disposable sessions or test fixtures."""
     helper = HelperSetup(install or Path(__file__).resolve().parents[1])
-    helper.thread.start()
+    with helper._lock:
+        helper._start_locked()
     return helper
 
 
@@ -392,7 +403,8 @@ if __name__ == "__main__":
     # The explicit installer waits for the model. Ordinary app launches never do.
     job = start()
     try:
-        job.thread.join()
+        if job.thread.ident is not None:
+            job.thread.join()
     except KeyboardInterrupt:
         job.close()
         raise SystemExit(130)

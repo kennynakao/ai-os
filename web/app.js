@@ -436,6 +436,9 @@ function library() {
       : '') +
     section('On this device') +
     `<div class="panel">${installed}<div class="row">${icon('search')}<div><strong>File search</strong><small>Built-in tool · Find passages in up to four text files without a language model.</small></div>${btn('use', 'search', 'Use in chat', 'border')}</div></div>` +
+    (state.inventory.other?.length ? section('Unavailable for chat') +
+      state.inventory.other.map(m => '<p class="dim">' + e(m.name) +
+        ' · ' + e(m.capabilities?.join(', ') || 'Missing chat support') + '</p>').join('') : '') +
     (pending ? section('Downloading') + jobRow(pending) : '') +
     (!offline && !pending
       ? modelDownloads() +
@@ -565,6 +568,11 @@ async function refresh(force = false, polling = false) {
     lastSnapshot = performance.now();
     revision = next.revision;
     state = next.state;
+    const warning = $('storage-warning');
+    if (warning) {
+      warning.textContent = state.storage_warning || '';
+      warning.hidden = !warning.textContent;
+    }
     if (next.turns) {
       turns = next.turns;
       shown = c;
@@ -806,7 +814,8 @@ async function action(a, id) {
       )
     )
       return;
-    await api('pull', { model: id });
+    const result = await api('pull', { model: id });
+    if (result?.shared) toast('Showing the download already in progress.');
     await go('activity');
     return;
   }
