@@ -19,9 +19,9 @@ import venv
 import webbrowser
 
 if __package__:
-    from .ask import LOOPBACK, MAX_CHARS, handoff, health
+    from .ask import LOOPBACK, MAX_CHARS, handoff, health, identify
 else:
-    from ask import LOOPBACK, MAX_CHARS, handoff, health
+    from ask import LOOPBACK, MAX_CHARS, handoff, health, identify
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_PORT = 8765
@@ -115,8 +115,12 @@ def ask(args):
             text = sys.stdin.buffer.read(4 * MAX_CHARS + 4).decode("utf-8-sig")
         except UnicodeDecodeError:
             raise RuntimeError("Provide up to 6,000 characters of UTF-8 text.") from None
+    # A forwarded Pi workspace has its own version and identity. Everything
+    # else must be this checkout's version with this workspace open.
+    remote = (getattr(args, "remote", False) or args.port == TUNNEL_PORT) and not args.finder
+    verify = None if remote else (lambda body: handoff_problem(body, args.port, args.finder))
     try:
-        url = handoff(args.files, text, args.port,
+        url = handoff(args.files, text, args.port, verify=verify,
                       start_service=start_for_finder if args.finder else None)
     except ValueError as error:
         raise RuntimeError(str(error)) from None
@@ -265,23 +269,6 @@ def read_identity(home):
     return value if re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
-def identify(number):
-    """Health body of our loopback service, or None. Never follows redirects or proxies."""
-    connection = http.client.HTTPConnection(LOOPBACK, number, timeout=0.6)
-    try:
-        connection.request("GET", "/api/health")
-        response = connection.getresponse()
-        if response.status == 200:
-            body = json.loads(response.read(4096))
-            if isinstance(body, dict) and body.get("app") == "ai-os":
-                return body
-    except (OSError, http.client.HTTPException, ValueError, RecursionError):
-        pass
-    finally:
-        connection.close()
-    return None
-
-
 def mismatch(body, home):
     """Explain why a running service is not the one this launch would open, or return None."""
     version, wanted = body.get("version"), expected_version()
@@ -292,6 +279,21 @@ def mismatch(body, home):
     if not isinstance(ident, str) or not local or ident != local:
         return "The service on this port has a different workspace open."
     return None
+
+
+def handoff_problem(body, number, finder=False):
+    """Refuse a selection handoff unless the service is this version and workspace."""
+    home = workspace_home()
+    problem = mismatch(body, home)
+    if problem is None:
+        return None
+    if finder:
+        return f"{problem} Stop it from its own window, then try again."
+    other = workspace_owner(home)
+    if other and other != number:
+        return f"{problem} This workspace is open on port {other}. Retry with --port {other}."
+    return (f"{problem} Stop it from its own window and run aios.py start, "
+            "or add --remote if this port forwards to a Raspberry Pi.")
 
 
 def workspace_owner(home):
@@ -450,6 +452,8 @@ def main(argv=None):
     draft.add_argument("files", nargs="*", help="Up to four UTF-8 text files")
     draft.add_argument("--stdin", action="store_true", help="Read selected text from standard input")
     draft.add_argument("--finder", action="store_true", help=argparse.SUPPRESS)
+    draft.add_argument("--remote", action="store_true",
+                       help="The port forwards to a Pi workspace (skip local workspace checks)")
     remote = sub.add_parser("connect", help="Open a Raspberry Pi workspace over SSH")
     remote.add_argument("host", type=destination, help="user@hostname or SSH alias")
     remote.add_argument("--remote-port", type=port, default=LOCAL_PORT, help="Pi service port")

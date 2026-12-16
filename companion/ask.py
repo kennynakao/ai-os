@@ -12,20 +12,26 @@ MAX_BYTES = 250_000
 MAX_CHARS = 6_000
 
 
-def health(number):
-    """Only recognize our loopback service. Never follow redirects or use a proxy."""
+def identify(number):
+    """Health body of our loopback service, or None. Never follows redirects or proxies."""
     connection = http.client.HTTPConnection(LOOPBACK, number, timeout=0.6)
     try:
         connection.request("GET", "/api/health")
         response = connection.getresponse()
         if response.status == 200:
             body = json.loads(response.read(4096))
-            return isinstance(body, dict) and body.get("app") == "ai-os"
+            if isinstance(body, dict) and body.get("app") == "ai-os":
+                return body
     except (OSError, http.client.HTTPException, ValueError, RecursionError):
         pass
     finally:
         connection.close()
-    return False
+    return None
+
+
+def health(number):
+    """Only recognize our loopback service. Never follow redirects or use a proxy."""
+    return identify(number) is not None
 
 
 def _file(path):
@@ -56,8 +62,13 @@ def _file(path):
     return {"name": name, "text": text}
 
 
-def handoff(paths=(), text="", port=8765, *, start_service=None):
-    """Return a local review URL. No model, chat or file import is invoked here."""
+def handoff(paths=(), text="", port=8765, *, start_service=None, verify=None):
+    """Return a local review URL. No model, chat or file import is invoked here.
+
+    verify(body) receives the service's health body and returns None to accept
+    or a reason to refuse. It runs before anything is sent, including after a
+    start_service() call, so a different or outdated service gets no selection.
+    """
     if not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError("Choose a valid local port.")
     if len(paths) > 4:
@@ -68,10 +79,19 @@ def handoff(paths=(), text="", port=8765, *, start_service=None):
         raise ValueError("Choose a file or select some text first.")
     draft = {"text": text, "files": [_file(path) for path in paths]}
     data = json.dumps(draft, ensure_ascii=False).encode("utf-8")
-    if not health(port):
+    body = identify(port)
+    if body is None:
         if start_service is None:
             raise RuntimeError("Start AI OS on this device and try again.")
         start_service(port)
+        # Recheck: whatever answers now must pass the same checks.
+        body = identify(port)
+        if body is None:
+            raise RuntimeError("AI OS stopped responding after it started. Nothing was sent. Try again.")
+    if verify is not None:
+        problem = verify(body)
+        if problem:
+            raise RuntimeError(f"{problem} Nothing was sent.")
     connection = http.client.HTTPConnection(LOOPBACK, port, timeout=5)
     try:
         connection.request("POST", "/api/handoff", data, {
