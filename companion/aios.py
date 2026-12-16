@@ -2,6 +2,8 @@
 """AI OS laptop companion. No dependencies outside Python and OpenSSH."""
 
 import argparse
+import http.client
+import json
 import os
 import platform
 from pathlib import Path
@@ -241,13 +243,150 @@ def prepare_runtime(install):
               "Retry with ./scripts/local-ollama.sh setup.", flush=True)
 
 
-def start(number, browser, *, monitor=False):
-    if health(number):
-        print("AI OS is already running on this port. Reusing the connection.")
-        open_workspace(number, browser, monitor=monitor)
+def workspace_home():
+    """The data folder this launch would open, without creating or exporting anything."""
+    return Path(os.environ.get("AIOS_HOME") or ROOT / ".runtime" / "data")
+
+
+def expected_version():
+    try:
+        text = (ROOT / "system" / "__init__.py").read_text("utf-8")
+    except OSError:
+        return None
+    match = re.search(r'^__version__\s*=\s*"([^"]+)"', text, re.M)
+    return match.group(1) if match else None
+
+
+def read_identity(home):
+    try:
+        value = (Path(home) / "workspace.id").read_text("ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+    return value if re.fullmatch(r"[0-9a-f]{32}", value) else None
+
+
+def identify(number):
+    """Health body of our loopback service, or None. Never follows redirects or proxies."""
+    connection = http.client.HTTPConnection(LOOPBACK, number, timeout=0.6)
+    try:
+        connection.request("GET", "/api/health")
+        response = connection.getresponse()
+        if response.status == 200:
+            body = json.loads(response.read(4096))
+            if isinstance(body, dict) and body.get("app") == "ai-os":
+                return body
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        pass
+    finally:
+        connection.close()
+    return None
+
+
+def mismatch(body, home):
+    """Explain why a running service is not the one this launch would open, or return None."""
+    version, wanted = body.get("version"), expected_version()
+    if not isinstance(version, str) or (wanted and version != wanted):
+        shown = version if isinstance(version, str) else "an older version"
+        return f"The service on this port runs AI OS {shown}, but this launcher is {wanted or 'newer'}."
+    ident, local = body.get("workspace"), read_identity(home)
+    if not isinstance(ident, str) or not local or ident != local:
+        return "The service on this port has a different workspace open."
+    return None
+
+
+def workspace_owner(home):
+    """Port of a live service holding this workspace, 0 if unknown, None if free."""
+    path = Path(home) / "service.lock"
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        if os.name == "posix":
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return None
+            except (BlockingIOError, PermissionError):
+                pass
+        else:
+            import msvcrt
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                return None
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
+    try:
+        number = json.loads((Path(home) / "service.json").read_text("utf-8")).get("port")
+        return number if type(number) is int and 1 <= number <= 65535 else 0
+    except (OSError, ValueError, AttributeError):
         return 0
+
+
+def crypto_problem():
+    """Check the vault's OpenSSL before any large download. None when fine or not checkable."""
+    source = ROOT / "system" / "pqcrypto.py"
+    if not source.is_file():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_aios_pqcrypto_check", source)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        module.self_check()
+    except Exception as error:
+        # Only a definite OpenSSL verdict blocks. Anything else is left to the server.
+        if type(error).__name__ == "CryptoError":
+            return str(error) or "OpenSSL check failed."
+    return None
+
+
+def _confirm(question):
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    try:
+        return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def start(number, browser, *, monitor=False, confirm=_confirm):
+    home = workspace_home()
+    if health(number):
+        body = identify(number) or {}
+        problem = mismatch(body, home)
+        if problem is None:
+            print("AI OS is already running on this port. Reusing the connection.")
+            open_workspace(number, browser, monitor=monitor)
+            return 0
+        # Never stop another process. Offer the running service or another port.
+        print(problem, flush=True)
+        if confirm(f"Open the running service on port {number} anyway?"):
+            open_workspace(number, browser, monitor=monitor)
+            return 0
+        raise RuntimeError(
+            f"{problem} Stop it from its own window, or start this workspace with --port <other>."
+        )
+    other = workspace_owner(home)
+    if other is not None:
+        body = identify(other) if other else None
+        if body and mismatch(body, home) is None:
+            print(f"This workspace is already open on port {other}.", flush=True)
+            if confirm(f"Reconnect to port {other}?"):
+                open_workspace(other, browser, monitor=monitor)
+                return 0
+        where = f" on port {other}" if other else ""
+        raise RuntimeError(
+            f"This workspace is already open in another AI OS service{where}. Reconnect to it, "
+            "or choose another workspace with AIOS_HOME. Nothing was stopped."
+        )
     require_free(number)
     python = environment()
+    problem = crypto_problem()
+    if problem:
+        raise RuntimeError(f"{problem} No download was started. Install a supported OpenSSL, then restart.")
     prepare_runtime(ROOT)
     print("Starting AI OS on this computer …", flush=True)
     return supervise([str(python), "-E", "-B", "-m", "system", "--port", str(number)],

@@ -68,8 +68,12 @@ class CompanionTests(unittest.TestCase):
         aios.require_free(port)
 
     def test_reuse_workspace(self):
+        ident = "ab" * 16
         with (
             patch.object(aios, "health", return_value=True),
+            patch.object(aios, "identify", return_value={
+                "app": "ai-os", "version": aios.expected_version(), "workspace": ident}),
+            patch.object(aios, "read_identity", return_value=ident),
             patch.object(aios, "supervise") as run,
             patch.object(aios, "open_workspace") as show,
         ):
@@ -80,6 +84,8 @@ class CompanionTests(unittest.TestCase):
     def test_runtime_failure_keeps_local_workspace_available(self):
         with (
             patch.object(aios, "health", return_value=False),
+            patch.object(aios, "workspace_owner", return_value=None),
+            patch.object(aios, "crypto_problem", return_value=None),
             patch.object(aios, "require_free"),
             patch.object(aios, "environment", return_value="python"),
             patch("os.access", return_value=True),

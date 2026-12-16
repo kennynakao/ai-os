@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from . import __version__, helper_setup
+from . import __version__, helper_setup, instance
 from .pqcrypto import CryptoError
 from .vault import VaultError
 from .engine import Engine, checked
@@ -70,7 +70,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if self.command == "GET":
             if path == "/api/health":
-                return self.send({"app": "ai-os", "version": __version__})
+                # Launchers compare version and opaque workspace identity before reuse.
+                health = {"app": "ai-os", "version": __version__}
+                if getattr(self.server, "workspace", None):
+                    health["workspace"] = self.server.workspace
+                return self.send(health)
             if path in STATIC:
                 f = WEB / STATIC[path]
                 return self.send(
@@ -146,22 +150,49 @@ class WorkspaceServer(ThreadingHTTPServer):
             self.agent.expire()
 
 
+def _show_in_library(engine):
+    """List a first launch helper transfer as the Library row for its model."""
+    def listener(entry):
+        if entry.source != "engine":
+            try:
+                engine.pull(entry.model)
+            except ValueError:
+                pass  # Another model is downloading. The helper status still shows progress.
+    return listener
+
+
 def serve(port, home):
-    server = WorkspaceServer(port)
-    server.engine = Engine(home)
-    server.helper = helper_setup.start()
-    server.agent = LocalAgent(server.engine, server.helper)
-    print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
+    # Take the lifetime lock before Store marks unfinished jobs interrupted, so
+    # a second service on another port leaves the live one's jobs intact.
+    lease = instance.Lease(home, port)
     try:
-        server.engine.workflows.start()
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        server = WorkspaceServer(port)
+    except BaseException:
+        lease.close()
+        raise
+    server.workspace = lease.identity
+    listener = None
+    try:
+        server.engine = Engine(home)
+        listener = _show_in_library(server.engine)
+        helper_setup.DOWNLOADS.listen(listener)
+        server.helper = helper_setup.start()
+        server.agent = LocalAgent(server.engine, server.helper)
+        print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
+        try:
+            server.engine.workflows.start()
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.helper.close()
+            server.agent.close()
+            server.engine.workflows.close()
     finally:
-        server.helper.close()
-        server.agent.close()
-        server.engine.workflows.close()
+        if listener is not None:
+            helper_setup.DOWNLOADS.unlisten(listener)
         server.server_close()
+        lease.close()
 
 
 if __name__ == "__main__":
@@ -171,5 +202,5 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         serve(args.port, os.getenv("AIOS_HOME", str(WEB.parent / ".runtime" / "data")))
-    except (VaultError, CryptoError) as error:
+    except (VaultError, CryptoError, instance.WorkspaceBusy) as error:
         raise SystemExit(str(error)) from None

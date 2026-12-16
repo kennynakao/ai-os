@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
+import socket
 import sys
 import threading
 
@@ -15,6 +16,25 @@ MIN_FREE = 1 << 30
 # A late-starting daemon can become ready. Never loop on registry failures.
 _RETRY_DELAYS = (0, 3, 12, 15)
 _LOCAL = threading.Lock()
+_INSTALL = Path(__file__).resolve().parents[1]
+RELAY_HELP = ("The VM relay to the host's Ollama is not responding. On the host, start Ollama "
+              "(./scripts/local-ollama.sh start), then restart the desktop VM without --no-host-model.")
+BUSY_HELP = ("Another AI OS launcher on this computer is downloading {model}. "
+             "Wait for it to finish, then retry.")
+
+
+def host_label():
+    """Where the model files land. A guest's Ollama is the host's, reached through the relay."""
+    return "guest" if os.getenv("AIOS_GUEST") == "1" else "host"
+
+
+def _relay_reachable():
+    """Plain TCP probe of the guest relay. Never sends a request through it."""
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=0.6):
+            return True
+    except OSError:
+        return False
 
 
 def _volume(root):
@@ -38,16 +58,16 @@ def _free(root):
 
 
 @contextmanager
-def _lease():
-    """Serialize direct and VM launchers for one local account."""
+def _claim_lease():
+    """Yield "held", "local" (another thread here holds it) or "other" (another process)."""
     # Also guard multiple launches within one process on platforms with
     # per-process file locks. Ollama handles concurrent pulls by other users.
     if not _LOCAL.acquire(blocking=False):
-        yield False
+        yield "local"
         return
     try:
         if os.name != "posix":
-            yield True
+            yield "held"
             return
         import fcntl
         folder = Path.home() / ".cache" / "ai-os"
@@ -58,11 +78,179 @@ def _lease():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                yield False
+                yield "other"
                 return
-            yield True
+            yield "held"
     finally:
         _LOCAL.release()
+
+
+@contextmanager
+def _lease():
+    """Serialize direct and VM launchers for one local account."""
+    with _claim_lease() as state:
+        yield state == "held"
+
+
+class _Either:
+    """Cancellation seen by the transport: the shared token or the driving party's stop."""
+
+    def __init__(self, entry, stop):
+        self.entry, self.stop = entry, stop
+
+    def is_set(self):
+        if self.stop is not None and self.stop.is_set():
+            self.entry.cancel.set()
+        return self.entry.cancel.is_set()
+
+
+class Download:
+    """One transfer of one model to one host. Every requester shares this token and progress."""
+
+    def __init__(self, model, host, source):
+        self.model, self.host, self.source = model, host, source
+        self.cancel = threading.Event()
+        self.done = threading.Event()
+        self.progress = None
+        self.error = None
+
+
+class Downloads:
+    """Process-wide download registry shared by first launch setup and the Library."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._active = {}
+        self._listeners = []
+
+    @staticmethod
+    def key(model):
+        return host_label(), model.lower()
+
+    def active(self, model):
+        with self._lock:
+            return self._active.get(self.key(model))
+
+    def listen(self, callback):
+        """Call callback(entry) when a download starts. Used to show helper pulls in Library."""
+        with self._lock:
+            self._listeners.append(callback)
+
+    def unlisten(self, callback):
+        with self._lock:
+            if callback in self._listeners:
+                self._listeners.remove(callback)
+
+    def claim(self, model, source):
+        """Return (entry, created). Only the creator transfers; others follow the same entry."""
+        key = self.key(model)
+        with self._lock:
+            entry = self._active.get(key)
+            if entry is not None:
+                return entry, False
+            entry = self._active[key] = Download(model, key[0], source)
+            listeners = list(self._listeners)
+        # Outside the registry lock: a listener may take the engine lock.
+        for callback in listeners:
+            try:
+                callback(entry)
+            except Exception:
+                pass
+        return entry, True
+
+    def release(self, entry, error=None):
+        """End an entry without transferring, for example when preflight declined it."""
+        entry.error = error
+        with self._lock:
+            if self._active.get(self.key(entry.model)) is entry:
+                del self._active[self.key(entry.model)]
+        entry.done.set()
+
+    def run(self, entry, created, emit=None, stop=None, preflight=None):
+        """Transfer as the creator or wait as a follower. Cancelling either cancels both."""
+        if not created:
+            return self._follow(entry, emit, stop)
+        cancel = _Either(entry, stop)
+        error = None
+        try:
+            if preflight is not None:
+                preflight(entry)
+
+            def relay(part):
+                part = dict(part, host=entry.host)
+                entry.progress = part
+                if cancel.is_set():
+                    raise InterruptedError()
+                if emit is not None:
+                    emit(part)
+
+            providers.pull(entry.model, relay, cancel)
+            if cancel.is_set():
+                raise InterruptedError()
+        except BaseException as exc:
+            error = exc
+            if isinstance(exc, InterruptedError):
+                entry.cancel.set()
+            elif entry.host == "guest" and isinstance(exc, providers.ProviderError) \
+                    and not _relay_reachable():
+                error = providers.ProviderError(RELAY_HELP)
+                raise error from None
+            raise
+        finally:
+            self.release(entry, error)
+
+    @staticmethod
+    def _follow(entry, emit, stop):
+        seen = None
+        while not entry.done.wait(0.1):
+            if stop is not None and stop.is_set():
+                entry.cancel.set()
+            part = entry.progress
+            if emit is not None and part is not None and part is not seen:
+                seen = part
+                emit(part)
+        error = entry.error
+        if error is None:
+            if stop is not None and stop.is_set():
+                raise InterruptedError()
+            return
+        if isinstance(error, InterruptedError) or entry.cancel.is_set():
+            raise InterruptedError()
+        if isinstance(error, providers.ProviderError):
+            raise providers.ProviderError(str(error))
+        raise providers.ProviderError(f"The shared download of {entry.model} failed. Retry it.")
+
+
+DOWNLOADS = Downloads()
+
+
+def library_preflight(root=None):
+    """Checks for a Library download that this process transfers itself."""
+    root = Path(root or _INSTALL)
+
+    def check(entry):
+        if entry.host == "guest":
+            # The host's model drive is not visible from the guest.
+            if not _relay_reachable():
+                raise providers.ProviderError(RELAY_HELP)
+            return
+        if _free(root) < MIN_FREE:
+            raise providers.ProviderError(
+                f"Free at least 1 GiB on the model drive ({_volume(root)}) and retry.")
+    return check
+
+
+@contextmanager
+def library_guard(model):
+    """A Library pull of the helper model must not race a launcher in another process."""
+    if model.lower() != MODEL:
+        yield
+        return
+    with _claim_lease() as state:
+        if state == "other":
+            raise providers.ProviderError(BUSY_HELP.format(model=MODEL))
+        # "local": this process's helper holds the lease and follows the shared entry.
+        yield
 
 
 def _installed():
@@ -88,7 +276,8 @@ class HelperSetup:
         self.root = Path(root)
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._status = dict(model=MODEL, state="checking", message="Checking local Ollama.", progress=None)
+        self._status = dict(model=MODEL, state="checking", message="Checking local Ollama.", progress=None,
+                            host=host_label())
         self.thread = threading.Thread(target=self._run, name="local-helper-setup", daemon=True)
 
     def status(self):
@@ -104,15 +293,44 @@ class HelperSetup:
         print(f"Local helper · {message}", file=sys.stderr, flush=True)
 
     def _progress(self, part):
-        total = part["total"]
+        total = part.get("total", 0)
         if total > 0:
-            percent = min(100, max(0, 100 * part["completed"] // total))
+            percent = min(100, max(0, 100 * part.get("completed", 0) // total))
             with self._lock:
                 self._status["progress"] = percent
 
+    def cancel(self):
+        """Cancel this setup, including a shared transfer it started or follows."""
+        self._stop.set()
+
+    def retry(self):
+        """Run setup again after it ended. Returns False while it is still running."""
+        with self._lock:
+            if self.thread.is_alive():
+                return False
+            self._stop = threading.Event()
+            self._status.update(state="checking", message="Checking local Ollama.", progress=None)
+            self.thread = threading.Thread(target=self._run, name="local-helper-setup", daemon=True)
+        self.thread.start()
+        return True
+
+    def _guest(self):
+        # A late VM relay can still come up. Never leave a dead relay as "external".
+        for delay in _RETRY_DELAYS:
+            if self._stop.wait(delay):
+                return self._set("deferred", "Setup cancelled.")
+            if _relay_reachable():
+                return self._set("external", "The host manages the helper model.")
+        return self._set("unavailable", RELAY_HELP)
+
+    def _shared(self, entry, created):
+        where = "the host computer" if entry.host == "guest" else "this computer"
+        self._set("downloading", f"Downloading {MODEL} from Ollama to {where} (about 523 MB).")
+        DOWNLOADS.run(entry, created, self._progress, self._stop)
+
     def _run(self):
         if os.getenv("AIOS_GUEST") == "1":
-            return self._set("external", "The host manages the helper model.")
+            return self._guest()
         if os.getenv("AIOS_HELPER_AUTO", "1") != "1":
             return self._set("disabled", "Automatic model setup is off.")
         try:
@@ -130,16 +348,26 @@ class HelperSetup:
             if not present:
                 if os.getenv("AIOS_OFFLINE") == "1" or os.getenv("AIOS_METERED") == "1":
                     return self._set("deferred", "Automatic download paused for this connection.")
-                with _lease() as acquired:
-                    if not acquired:
-                        return self._set("external", "Another launcher is setting up the helper.")
-                    if not _installed():
-                        if _free(self.root) < MIN_FREE:
-                            return self._set("deferred", "Free at least 1 GiB on the model drive and restart.")
-                        if self._stop.is_set():
-                            return self._set("deferred", "Setup cancelled.")
-                        self._set("downloading", f"Downloading {MODEL} from Ollama (about 523 MB).")
-                        providers.pull(MODEL, self._progress, self._stop)
+                shared = DOWNLOADS.active(MODEL)
+                if shared is None or shared.source == "helper":
+                    with _lease() as acquired:
+                        if acquired:
+                            shared = None
+                            if not _installed():
+                                if _free(self.root) < MIN_FREE:
+                                    return self._set("deferred", "Free at least 1 GiB on the model "
+                                                     f"drive ({_volume(self.root)}) and retry.")
+                                if self._stop.is_set():
+                                    return self._set("deferred", "Setup cancelled.")
+                                self._shared(*DOWNLOADS.claim(MODEL, "helper"))
+                        else:
+                            # A Library pull in this process may have taken the lease first.
+                            shared = DOWNLOADS.active(MODEL)
+                            if shared is None or shared.source == "helper":
+                                return self._set("external", "Another launcher is setting up the helper.")
+                if shared is not None:
+                    # A Library install of the same tag is running. Share its transfer and status.
+                    self._shared(shared, False)
             # Ollama can also report success for aliases. Require a local chat
             # model, even if another launcher installed it during our check.
             providers._check_local(MODEL)

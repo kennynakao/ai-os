@@ -13,6 +13,8 @@ from companion import aios
 class DirectTest(unittest.TestCase):
     def test_chrome_app_uses_local_route_and_can_be_suppressed(self):
         with patch.object(aios, "health", return_value=True), \
+             patch.object(aios, "identify", return_value={"version": aios.expected_version(), "workspace": "1"*32}), \
+             patch.object(aios, "read_identity", return_value="1"*32), \
              patch.object(aios.sys, "platform", "darwin"), \
              patch.object(Path, "is_file", return_value=True), \
              patch.object(subprocess, "Popen") as proc, redirect_stdout(io.StringIO()):
@@ -26,6 +28,8 @@ class DirectTest(unittest.TestCase):
 
     def test_monitor_command_reuses_server_and_respects_no_browser(self):
         with patch.object(aios, "health", return_value=True), \
+             patch.object(aios, "identify", return_value={"version": aios.expected_version(), "workspace": "1"*32}), \
+             patch.object(aios, "read_identity", return_value="1"*32), \
              patch.object(aios.webbrowser, "open", return_value=True) as show, \
              redirect_stdout(io.StringIO()) as output:
             aios.main(["start", "--monitor", "--port", "18685", "--no-browser"])

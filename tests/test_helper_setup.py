@@ -65,9 +65,22 @@ class SetupTests(unittest.TestCase):
         self.free.assert_called_once_with(self.home)
 
     def test_guest_and_disabled_never_contact_ollama(self):
-        for env, state in [({"AIOS_GUEST": "1"}, "external"), ({"AIOS_HELPER_AUTO": "0"}, "disabled")]:
-            with patch.dict(os.environ, env):
-                self.assertEqual(self._run()["state"], state)
+        # The guest only opens a TCP probe to its relay. No Ollama request is made.
+        with patch.object(setup, "_relay_reachable", return_value=True):
+            for env, state in [({"AIOS_GUEST": "1"}, "external"), ({"AIOS_HELPER_AUTO": "0"}, "disabled")]:
+                with patch.dict(os.environ, env):
+                    self.assertEqual(self._run()["state"], state)
+        self.transport.assert_not_called()
+
+    def test_missing_guest_relay_gives_specific_recovery(self):
+        with patch.object(setup, "_relay_reachable", return_value=False) as probe, \
+                patch.dict(os.environ, {"AIOS_GUEST": "1"}):
+            status = self._run()
+        self.assertEqual(status["state"], "unavailable")
+        self.assertEqual(status["host"], "guest")
+        self.assertIn("local-ollama.sh start", status["message"])
+        self.assertIn("relay", status["message"])
+        self.assertEqual(probe.call_count, len(setup._RETRY_DELAYS))
         self.transport.assert_not_called()
 
     def test_metered_and_offline_connections_skip_missing_but_use_installed(self):

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import compute, harnesses, providers
+from . import compute, harnesses, helper_setup, providers
 from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
 from .store import Store, uid
 from .workflows import Workflows
@@ -279,21 +279,28 @@ class Engine:
             raise ValueError("Enter a valid Ollama model name.")
         with self.lock:
             self._settle()
-            if any(w.get("pull") for w in self.active.values()):
-                raise ValueError("Another download is running.")
-            with self.store.batch():
-                job = self.store.new_job(uid(), "Install " + name, name, "download")
-                self.store.update(job, "running", reason="Downloading to local storage.")
-            work = self.active[job] = dict(
-                chat=None,
-                stop=threading.Event(),
-                model=name,
-                files=[],
-                pull=True,
-                progress=None,
-                partial="",
-            )
-            self._launch(job, work, "failed", "Could not start the download. Try again.")
+            for job, work in self.active.items():
+                if work.get("pull"):
+                    if work["model"].lower() == name.lower():
+                        return {"id": job, "shared": True}
+                    raise ValueError("Another download is running.")
+            entry, owner = helper_setup.DOWNLOADS.claim(name, "engine")
+            try:
+                where = ("the host computer through the VM relay" if entry.host == "guest"
+                         else "this computer's model drive")
+                reason = ("Downloading to " if owner else "Sharing the running download to ")
+                with self.store.batch():
+                    job = self.store.new_job(uid(), "Install " + name, name, "download")
+                    self.store.update(job, "running", reason=reason + where + ".")
+                work = self.active[job] = dict(
+                    chat=None, stop=threading.Event(), model=name, files=[], pull=True,
+                    progress=entry.progress, partial="", download=entry, owner=owner,
+                )
+                self._launch(job, work, "failed", "Could not start the download. Try again.")
+            except Exception as exc:
+                if owner and not entry.done.is_set():
+                    helper_setup.DOWNLOADS.release(entry, exc)
+                raise
             return {"id": job}
 
     def _start(self, job):
@@ -386,8 +393,23 @@ class Engine:
 
         try:
             if work.get("pull"):
-                log("download", "Requested model layers from Ollama.")
-                providers.pull(model, emit, stop)
+                entry = work.get("download")
+                if entry is None:
+                    entry, work["owner"] = helper_setup.DOWNLOADS.claim(model, "engine")
+                if work["owner"]:
+                    log("download", "Requested model layers from Ollama (" + entry.host + ").")
+                    try:
+                        with helper_setup.library_guard(model):
+                            helper_setup.DOWNLOADS.run(entry, True, emit, stop,
+                                                       helper_setup.library_preflight())
+                    except BaseException as error:
+                        # Preflight or guard refusals end the entry so a retry can start.
+                        if not entry.done.is_set():
+                            helper_setup.DOWNLOADS.release(entry, error)
+                        raise
+                else:
+                    log("download", "Following the download already running (" + entry.host + ").")
+                    helper_setup.DOWNLOADS.run(entry, False, emit, stop)
                 answer = "Download complete."
                 self.last_check = 0
             elif model == "offline":
