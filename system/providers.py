@@ -1,13 +1,18 @@
 """Single-attempt, explicitly addressed model transports. Routing belongs to the caller."""
 
 from contextlib import contextmanager
-from http.client import HTTPException
+from functools import partial
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import os
 import re
+import socket
+import threading
 import time
 from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import (
+    HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+)
 
 
 _OLLAMA = "http://127.0.0.1:11434/api/"
@@ -40,21 +45,140 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class _Watch:
+    """Stop one in-flight request promptly when its cancel flag is set.
+
+    A blocking read on a stalled stream only returns when a byte arrives or the
+    long read timeout expires. One short-lived daemon thread per cancellable
+    request polls ``cancel.is_set()`` and shuts down that request's own socket,
+    which wakes the blocked read with EOF. Nothing is retried, and no other
+    socket is touched. Requests without a cancel flag start no thread.
+    """
+
+    POLL = 0.05  # The shared downloader exposes is_set() but not wait().
+
+    def __init__(self, cancel):
+        self._cancel = cancel
+        self._lock = threading.Lock()
+        self._sock = None
+        self._done = False
+        self._wake = threading.Event()
+        self.fired = False
+        self._thread = threading.Thread(target=self._run, name="provider-cancel", daemon=True)
+        self._thread.start()
+
+    def attach(self, sock):
+        with self._lock:
+            if self._cancel.is_set():
+                # Cancelled during connect or the TLS handshake. Abort before
+                # the connection can send request headers or a message body.
+                self.fired = True
+                raise InterruptedError("Cancelled")
+            if not self._done:
+                self._sock = sock
+
+    def _run(self):
+        while not self._wake.wait(self.POLL):
+            if not self._cancel.is_set():
+                continue
+            with self._lock:
+                # Under the lock, so no shutdown can happen after stop() returns.
+                if self._done:
+                    return
+                if self._sock is None:
+                    continue  # Cancelled before connecting. Act once attached.
+                self.fired = True
+                try:
+                    socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+                except (OSError, TypeError, ValueError):
+                    pass
+                return
+
+    def stop(self):
+        """Idempotent. Returns whether this watch interrupted the request."""
+        with self._lock:
+            if self._done:
+                return self.fired
+            self._done = True
+            self._sock = None
+        self._wake.set()
+        self._thread.join(1)
+        return self.fired
+
+
+class _WatchedConnection:
+    """Attach only after the connection (including TLS) is ready, before send."""
+
+    def __init__(self, *args, watch, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._watch = watch
+
+    def connect(self):
+        super().connect()
+        self._watch.attach(self.sock)
+
+
+class _LocalConnection(_WatchedConnection, HTTPConnection):
+    pass
+
+
+class _CloudConnection(_WatchedConnection, HTTPSConnection):
+    pass
+
+
+class _HTTP(HTTPHandler):
+    def http_open(self, req):
+        watch = getattr(req, "_cancel_watch", None)
+        if watch is None:
+            return super().http_open(req)
+        return self.do_open(partial(_LocalConnection, watch=watch), req)
+
+
+class _HTTPS(HTTPSHandler):
+    def https_open(self, req):
+        watch = getattr(req, "_cancel_watch", None)
+        if watch is None:
+            return super().https_open(req)
+        return self.do_open(partial(_CloudConnection, watch=watch), req, context=self._context)
+
+
 # In particular, neither HTTP_PROXY nor macOS proxy settings can redirect
 # loopback traffic. Do not follow provider redirects with credentials.
-_http = build_opener(ProxyHandler({}), _NoRedirect())
+_http = build_opener(ProxyHandler({}), _NoRedirect(), _HTTP(), _HTTPS())
 
 
 @contextmanager
-def _open(url, body=None, headers=None, timeout=180):
+def _open(url, body=None, headers=None, timeout=180, cancel=None):
     label = "Ollama" if url.startswith(_OLLAMA) else "Cloud provider"
+    watch = None
     try:
         data = None if body is None else json.dumps(body).encode()
         request = Request(
             url, data=data, headers={"Content-Type": "application/json", **(headers or {})}
         )
-        with _http.open(request, timeout=timeout) as response:
-            yield response
+        if cancel is not None:
+            try:
+                watch = request._cancel_watch = _Watch(cancel)
+            except RuntimeError:
+                watch = None  # No thread available: cancel at chunk boundaries as before.
+        try:
+            with _http.open(request, timeout=timeout) as response:
+                try:
+                    yield response
+                finally:
+                    if watch is not None:
+                        watch.stop()  # Before the response releases its socket.
+        except Exception as exc:
+            # A read woken by our shutdown surfaces as EOF, a truncated body or
+            # a socket error. Report it as the cancellation it is.
+            if watch is None or not watch.stop():
+                raise
+            if isinstance(exc, HTTPError):
+                exc.close()
+            raise InterruptedError("Cancelled") from None
+        finally:
+            if watch is not None:
+                watch.stop()
     except HTTPError as exc:
         exc.close()
         raise ProviderError(f"{label} rejected the request (HTTP {exc.code}).") from None
@@ -291,7 +415,8 @@ def pull(name, emit, cancel):
     _check(cancel)
     if not _local_name(name):
         raise ProviderError("Choose a local Ollama Library model.")
-    with _open(_OLLAMA + "pull", {"model": name, "stream": True}, timeout=300) as response:
+    with _open(_OLLAMA + "pull", {"model": name, "stream": True}, timeout=300,
+               cancel=cancel) as response:
         for line in response:
             _check(cancel)
             if not line.strip():
@@ -307,6 +432,8 @@ def pull(name, emit, cancel):
             )
             if status == "success":
                 return
+    # A socket shutdown can look like a normal EOF to the line iterator.
+    _check(cancel)
     raise ProviderError("Model download ended without confirmation.")
 
 
@@ -485,7 +612,7 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage
     parts = []
     visible = False
     notice = False
-    with _open(url, body, headers) as response:
+    with _open(url, body, headers, cancel=cancel) as response:
         for part in _chunks(model, response, wire, cancel, limit, report, usage):
             _check(cancel)
             if not isinstance(part, str):
