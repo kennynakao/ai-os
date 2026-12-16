@@ -340,6 +340,15 @@ def _cloud_request(provider, messages, stream):
     return _CLOUD[provider][0], payload, headers
 
 
+def _check_claude_stop(reason):
+    # No tool execution or server-side resumption is available in this client.
+    # Preserve compatibility with transports that omit the optional reason.
+    if reason == "max_tokens":
+        raise ProviderError("Claude reached its output limit.")
+    if reason not in (None, "end_turn", "stop_sequence", "refusal"):
+        raise ProviderError("Claude did not complete the response.")
+
+
 def _final(provider, obj):
     if provider == "openai":
         if obj.get("status", "completed") != "completed":
@@ -352,8 +361,7 @@ def _final(provider, obj):
                     elif part["type"] == "refusal":
                         yield part["refusal"]
     else:
-        if obj.get("stop_reason") == "max_tokens":
-            raise ProviderError("Claude reached its output limit.")
+        _check_claude_stop(obj.get("stop_reason"))
         for part in obj["content"]:
             if part["type"] == "text":
                 yield part["text"]
@@ -375,8 +383,10 @@ def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None
             yield chunk.get("message", {}).get("content", "")
             if chunk.get("done") is True:
                 _check(cancel)
-                _metrics(chunk, report, usage)
                 reason, count = chunk.get("done_reason"), chunk.get("eval_count")
+                if reason not in (None, "", "stop", "length"):
+                    raise ProviderError("Ollama did not complete the response.")
+                _metrics(chunk, report, usage)
                 capped = type(limit) is int and limit > 0
                 if reason == "length" and not capped:
                     raise ProviderError("Ollama reached its output limit.")
@@ -402,13 +412,15 @@ def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None
                 raise ProviderError("Cloud generation did not complete.")
             if model == "openai":
                 if kind == "response.completed":
+                    if event.get("response", {}).get("status", "completed") != "completed":
+                        raise ProviderError("OpenAI did not complete the response.")
                     return
                 if kind in ("response.output_text.delta", "response.refusal.delta"):
                     yield event["delta"]
             elif kind == "message_stop":
                 return
-            elif kind == "message_delta" and event["delta"].get("stop_reason") == "max_tokens":
-                raise ProviderError("Claude reached its output limit.")
+            elif kind == "message_delta":
+                _check_claude_stop(event["delta"].get("stop_reason"))
             elif kind == "content_block_delta" and event["delta"]["type"] == "text_delta":
                 yield event["delta"]["text"]
     raise ProviderError("Response ended before the provider confirmed completion.")

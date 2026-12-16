@@ -321,9 +321,11 @@ class Engine:
             prepared = None
             skills = []
             direct_input = None
-            if key == "direct" and files and plan:
+            sampled = 0
+            if key == "direct" and plan:
                 # Refuse before publishing the job, while the draft is editable.
-                direct_input = harnesses.direct(prompt, files, limit=compute.input_limit(plan))
+                # Without files the question alone must still fit the plan.
+                direct_input, sampled = harnesses.direct_details(prompt, files, limit=compute.input_limit(plan))
             if key != "direct":
                 if route.model in ("offline", "search"):
                     raise ValueError(
@@ -352,6 +354,9 @@ class Engine:
                 events.append(("compute", compute.summary(plan)))
             for f in files:
                 events.append(("read", "Read " + f["name"] + " locally", f["id"]))
+            if sampled:
+                events.append(("tool", f"Selected passages from {sampled} of {len(files)} sources "
+                                       "to fit the local context budget."))
             if route.model not in ("search", "offline"):
                 events.append(("harness", harness["name"]))
                 events.extend(("skill", step) for step in skills)
@@ -424,23 +429,25 @@ class Engine:
             raise ValueError(why) from None
 
     def _finish(self, job, work, status, *, usage=None, **changes):
-        """Release the reservation, then save buffered events with the final status.
+        """Publish the final outcome before releasing the active reservation.
 
         Hold self.lock. Never raises. If storage fails, the outcome stays pending,
         is shown in state and is retried. The task itself never runs again.
         """
-        if self.active.get(job) is work:
-            del self.active[job]
         events = work.pop("log", [])
         earlier = self._unsettled.pop(job, None)
         if earlier:
             events = earlier["events"] + events
         self._unsettled[job] = dict(events=events, status=status, usage=usage, changes=changes)
-        if self._settle():
-            return True
-        # Nothing new was committed. Make polling clients refresh the overlay.
-        self.store.revision = uid()
-        return False
+        try:
+            if self._settle():
+                return True
+            # Nothing new was committed. Make polling clients refresh the overlay.
+            self.store.revision = uid()
+            return False
+        finally:
+            if self.active.get(job) is work:
+                del self.active[job]
 
     def _settle(self):
         """Write every pending outcome in one transaction. Hold self.lock."""
@@ -519,6 +526,8 @@ class Engine:
                     log("download", "Following the download already running (" + entry.host + ").")
                     helper_setup.DOWNLOADS.run(entry, False, emit, stop)
                 answer = "Download complete."
+                # Late cancellation cannot undo a verified, finished install.
+                work["completed"] = True
                 self._invalidate_inventory()
             elif model == "offline":
                 raise ValueError(
@@ -558,6 +567,13 @@ class Engine:
                 plan = work["plan"]
                 limit = compute.input_limit(plan)
                 payload = self._payload(work)
+                if len(payload) > limit:
+                    # Backstop. Submit refuses first. Never send, or truncate,
+                    # a current message over the plan's input budget.
+                    raise ValueError(
+                        f"The request needs {len(payload):,} characters, over the "
+                        f"{limit:,}-character local input budget. No request was sent."
+                    )
                 # This note is local input only. Never save the augmented prompt to
                 # the transcript, reuse it in an export, or pass it to cloud review.
                 note = self.memory.background()
@@ -571,11 +587,6 @@ class Engine:
                         log("context", "Included the saved local context note.")
                     else:
                         log("context", "Skipped the saved note to fit the local context limit.")
-                if work["prepared"] is None and (
-                    len(work["prompt"]) + sum(len(f["content"]) for f in work["files"])
-                    > limit
-                ):
-                    log("tool", "Selected matching passages for the local context budget.")
                 history = self.store.history(work["chat"]) if work["prepared"] is None else []
                 while (
                     history and sum(len(m["content"]) for m in history) + len(payload) > limit
@@ -608,7 +619,7 @@ class Engine:
                                         tick=lambda: emit(""))
                 self._invalidate_inventory()
             with self.lock:
-                if stop.is_set():
+                if stop.is_set() and not work.get("completed"):
                     raise InterruptedError()
                 log("write", "Saved answer on this device." if not work.get("pull") else answer)
                 saved = self._finish(job, work, "done", answer=answer, usage=usage)
@@ -671,6 +682,11 @@ class Engine:
                              "Submit it again to review.")
             elif op == "stop":
                 run["stop"].set()
+                # A Library follower may be sleeping between progress updates.
+                # Signal its exact transfer now, before a short pull can finish.
+                entry = run.get("download")
+                if entry is not None and not entry.done.is_set():
+                    entry.cancel.set()
                 if waiting:
                     why = "Declined. No request sent."
                     run.setdefault("log", []).append(("deny", why, None, time.time()))

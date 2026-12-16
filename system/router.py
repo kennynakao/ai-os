@@ -62,10 +62,8 @@ def excerpts(question, content, budget, matches_only=False):
     matches_only so a result never presents an unrelated line as a hit.
     """
 
-    def words(s):
-        return set(re.findall(r"[^\W_]{2,}", s.lower()))
-
-    query = words(question) - {
+    word = re.compile(r"[^\W_]{2,}")
+    query = {m[0].lower() for m in word.finditer(question)} - {
         "the",
         "from",
         "are",
@@ -77,23 +75,50 @@ def excerpts(question, content, budget, matches_only=False):
         "that",
         "with",
     }
-    parts = [
-        (i, line[j : j + 450])
-        for i, line in enumerate(content.splitlines(), 1)
-        if line.strip()
-        for j in range(0, len(line), 450)
-        if line[j : j + 450].strip()
-    ]
-    parts.sort(key=lambda item: -len(words(item[1]) & query))
-    if matches_only:
-        parts = [item for item in parts if words(item[1]) & query]
-        if not parts:
-            return "No matching lines."
+    # Split at word boundaries so terms straddling character 450 remain
+    # searchable. Long unbroken tokens are still bounded by the chunk size.
+    parts = []
+    for number, line in enumerate(content.splitlines(), 1):
+        start = 0
+        for token in word.finditer(line):
+            if token.end() > start + 450 and token.start() > start and len(token[0]) <= 450:
+                # Emit completed chunks, keeping the full current word together.
+                while start < token.start():
+                    edge = min(start + 450, token.start())
+                    piece = line[start:edge].strip()
+                    if piece:
+                        parts.append((number, piece))
+                    start = edge
+        for offset in range(start, len(line), 450):
+            piece = line[offset : offset + 450].strip()
+            if piece:
+                parts.append((number, piece))
+    ranked = []
+    for number, text in parts:
+        matches = [m for m in word.finditer(text) if m[0].lower() in query]
+        if matches_only and not matches:
+            continue
+        ranked.append((len({m[0].lower() for m in matches}), number, text,
+                       matches[0].span() if matches else None))
+    if matches_only and not ranked:
+        return "No matching lines."
+    ranked.sort(key=lambda item: -item[0])
     lines, used = [], 0
-    for n, line in parts:
-        entry = "L%d  %s" % (n, line.strip())
-        if len(entry) + used + 1 > budget:
-            break
-        lines.append(entry)
-        used += len(entry) + 1
+    for _, number, text, hit in ranked:
+        label = f"L{number}  "
+        room = budget - used - len(label) - bool(lines)
+        if len(text) > room:
+            if lines or room < 3:
+                break
+            # Keep the first ranked hit in view even when the first passage
+            # alone is too large. Mark the omitted prefix and/or suffix.
+            start = 0
+            if hit and hit[1] > room - 1:
+                start = min(len(text) - room + 1, hit[0],
+                            max(hit[1] - room + 2, (hit[0] + hit[1] - room) // 2))
+            text = ("…" if start else "") + text[start:]
+            if len(text) > room:
+                text = text[:room-1] + "…"
+        lines.append(label + text)
+        used += len(label) + len(text) + (len(lines) > 1)
     return "\n".join(lines)

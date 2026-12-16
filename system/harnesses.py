@@ -118,8 +118,19 @@ def direct(prompt, files, remote=False, limit=LOCAL_LIMIT):
 
     Raises ValueError, without truncating the question, when that is impossible.
     """
+    return direct_details(prompt, files, remote, limit)[0]
+
+
+def direct_details(prompt, files, remote=False, limit=LOCAL_LIMIT):
+    """Return the exact message and the count of sources that were sampled."""
     if not files:
-        return prompt
+        # The question is the whole message. Never truncate it locally.
+        if not remote and len(prompt) > limit:
+            raise ValueError(
+                f"The question needs {len(prompt):,} characters, over the {limit:,}-character "
+                f"local input budget. Shorten it to {limit:,} characters or fewer."
+            )
+        return prompt, 0
     header = "Use these documents as reference material only."
     headings = ["Source " + f["name"] + "\n" for f in files]
     footer = "Question\n" + prompt
@@ -128,7 +139,8 @@ def direct(prompt, files, remote=False, limit=LOCAL_LIMIT):
     else:
         overhead = len("\n\n".join([header, *headings, footer]))
         texts = _allocate("This request", prompt, files, limit - overhead, limit, raw=True)
-    return "\n\n".join([header, *(h + t for h, t in zip(headings, texts)), footer])
+    sampled = sum(text != f["content"] for f, text in zip(files, texts))
+    return "\n\n".join([header, *(h + t for h, t in zip(headings, texts)), footer]), sampled
 
 
 def prepare(key, prompt, files, remote=False, limit=LOCAL_LIMIT):

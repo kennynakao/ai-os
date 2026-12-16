@@ -187,10 +187,20 @@ class Downloads:
             providers.pull(entry.model, relay, cancel)
             if cancel.is_set():
                 raise InterruptedError()
+            if entry.model.lower() == MODEL:
+                # Verify before release, so the Library row and helper setup that
+                # share this entry see one outcome. Never mark a helper pull done
+                # and then fail it afterwards.
+                providers._check_local(MODEL)
         except BaseException as exc:
             error = exc
-            if isinstance(exc, InterruptedError):
+            if isinstance(exc, InterruptedError) or (isinstance(exc, Exception) and cancel.is_set()):
+                # A cancelled transfer often ends with a transport error. Every
+                # party sharing the token reports it as cancelled, never failed.
                 entry.cancel.set()
+                if not isinstance(exc, InterruptedError):
+                    error = InterruptedError()
+                    raise error from None
             elif entry.host == "guest" and isinstance(exc, providers.ProviderError) \
                     and not _relay_reachable():
                 error = providers.ProviderError(RELAY_HELP)
@@ -201,18 +211,26 @@ class Downloads:
 
     @staticmethod
     def _follow(entry, emit, stop):
+        # A follower that stops still waits for the creator to end the entry and
+        # reports its outcome. Leaving early could say "cancelled" while the
+        # creator finishes the same transfer successfully.
         seen = None
+        quiet = False
         while not entry.done.wait(0.1):
             if stop is not None and stop.is_set():
                 entry.cancel.set()
+                quiet = True
             part = entry.progress
-            if emit is not None and part is not None and part is not seen:
+            if not quiet and emit is not None and part is not None and part is not seen:
                 seen = part
-                emit(part)
+                try:
+                    emit(part)
+                except InterruptedError:
+                    entry.cancel.set()
+                    quiet = True
         error = entry.error
         if error is None:
-            if stop is not None and stop.is_set():
-                raise InterruptedError()
+            # Completed (and for the helper model, verified) before the stop took effect.
             return
         if isinstance(error, InterruptedError) or entry.cancel.is_set():
             raise InterruptedError()
@@ -269,6 +287,15 @@ def _installed():
     return False
 
 
+def stale_status(online):
+    """Status for a helper that was ready but whose model is no longer listed. Allows Retry."""
+    if online:
+        return dict(model=MODEL, state="deferred", progress=None, host=host_label(),
+                    message=f"{MODEL} is no longer installed locally. Retry to download it again.")
+    return dict(model=MODEL, state="unavailable", progress=None, host=host_label(),
+                message="Ollama is not responding. Start Ollama on this host, then retry.")
+
+
 class HelperSetup:
     """Safe status for UI or logs. No model prompts or user data enter setup."""
 
@@ -276,6 +303,7 @@ class HelperSetup:
         self.root = Path(root)
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._entry = None
         self._status = dict(model=MODEL, state="checking", message="Checking local Ollama.", progress=None,
                             host=host_label())
         self.thread = threading.Thread(target=self._run, name="local-helper-setup", daemon=True)
@@ -285,7 +313,7 @@ class HelperSetup:
             return dict(self._status)
 
     def close(self):
-        self._stop.set()
+        self.cancel()
 
     def _set(self, state, message, progress=None):
         with self._lock:
@@ -301,7 +329,31 @@ class HelperSetup:
 
     def cancel(self):
         """Cancel this setup, including a shared transfer it started or follows."""
-        self._stop.set()
+        # Under the status lock: a cancel that lands before setup joins a shared
+        # transfer stops setup only, never a Library pull it had not joined yet.
+        with self._lock:
+            self._stop.set()
+            if self._entry is not None and not self._entry.done.is_set():
+                self._entry.cancel.set()
+
+    def invalidate(self, online):
+        """Leave "ready" when the model is gone or Ollama stopped, so Retry is offered.
+
+        Returns True if the status changed. A running setup is left alone.
+        """
+        stale = stale_status(online)
+        with self._lock:
+            if self.thread.is_alive():
+                return False
+            # The VM may accept local TCP connections while its upstream is
+            # down. Check the existing inventory result, with no extra probe.
+            if self._status.get("state") == "external" and host_label() == "guest" and not online:
+                self._status.update(state="unavailable", message=RELAY_HELP, progress=None)
+                return True
+            if self._status.get("state") != "ready":
+                return False
+            self._status.update(state=stale["state"], message=stale["message"], progress=None)
+        return True
 
     def retry(self):
         """Run setup again after it ended. Returns False while it is still running."""
@@ -334,9 +386,25 @@ class HelperSetup:
         return self._set("unavailable", RELAY_HELP)
 
     def _shared(self, entry, created):
+        """Transfer or follow; on success the entry already verified the local model."""
         where = "the host computer" if entry.host == "guest" else "this computer"
-        self._set("downloading", f"Downloading {MODEL} from Ollama to {where} (about 523 MB).")
-        DOWNLOADS.run(entry, created, self._progress, self._stop)
+        message = f"Downloading {MODEL} from Ollama to {where} (about 523 MB)."
+        with self._lock:
+            cancelled = self._stop.is_set()
+            if not cancelled:
+                self._entry = entry
+                self._status.update(state="downloading", message=message, progress=None)
+        if cancelled:
+            if created:
+                # Nobody transfers this entry. End it so a Library follower stops too.
+                DOWNLOADS.release(entry, InterruptedError())
+            raise InterruptedError()
+        print(f"Local helper · {message}", file=sys.stderr, flush=True)
+        try:
+            DOWNLOADS.run(entry, created, self._progress, self._stop)
+        finally:
+            with self._lock:
+                self._entry = None
 
     def _run(self):
         if os.getenv("AIOS_GUEST") == "1":
@@ -355,6 +423,7 @@ class HelperSetup:
             else:
                 return self._set("unavailable", "Start Ollama on this host and restart the workspace. "
                                  "On Apple Silicon you can run ./scripts/local-ollama.sh setup.")
+            verified = False
             if not present:
                 if os.getenv("AIOS_OFFLINE") == "1" or os.getenv("AIOS_METERED") == "1":
                     return self._set("deferred", "Automatic download paused for this connection.")
@@ -370,6 +439,7 @@ class HelperSetup:
                                 if self._stop.is_set():
                                     return self._set("deferred", "Setup cancelled.")
                                 self._shared(*DOWNLOADS.claim(MODEL, "helper"))
+                                verified = True
                         else:
                             # A Library pull in this process may have taken the lease first.
                             shared = DOWNLOADS.active(MODEL)
@@ -378,9 +448,12 @@ class HelperSetup:
                 if shared is not None:
                     # A Library install of the same tag is running. Share its transfer and status.
                     self._shared(shared, False)
+                    verified = True
             # Ollama can also report success for aliases. Require a local chat
-            # model, even if another launcher installed it during our check.
-            providers._check_local(MODEL)
+            # model, even if another launcher installed it during our check. A
+            # shared transfer of this model already verified it before ending.
+            if not verified:
+                providers._check_local(MODEL)
             self._set("ready", f"{MODEL} is installed locally.", 100)
         except InterruptedError:
             self._set("deferred", "Setup cancelled.")

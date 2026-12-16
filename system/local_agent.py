@@ -395,6 +395,18 @@ class LocalAgent:
         default = helper_setup.MODEL
         if default in names and setup.get("state") != "failed":
             setup = dict(model=default, state="ready", progress=100, message=default + " is available locally.")
+        elif (setup.get("state") == "external" and helper_setup.host_label() == "guest"
+              and inventory.get("online") is False):
+            self.helper.invalidate(False)
+            setup = self.helper.status()
+        elif setup.get("state") == "ready":
+            # Removed after setup, or Ollama stopped. Never report a stale "ready";
+            # move the helper to a state that offers Retry.
+            online = inventory.get("online") is not False
+            invalidate = getattr(self.helper, "invalidate", None)
+            if callable(invalidate):
+                invalidate(online)
+            setup = dict(setup, **helper_setup.stale_status(online))
         return dict(model=default if default in names else next(iter(names), ""), models=names,
                     root=str(self.root), desktop=desktop_actions.available(),
                     browser=self._browser(), setup=setup, turn=deepcopy(self.turn), last=deepcopy(self.last))
