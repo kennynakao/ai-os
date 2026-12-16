@@ -110,7 +110,51 @@ function wfTrigger(w) {
   return wfNode('event', file ? 'folder' : w.trigger === 'manual' ? 'play' : 'chat', 'Trigger',
     `<div class="wf-pair"><select data-wf="trigger" aria-label="Trigger">${wfOptions(wfTriggers,w.trigger)}</select>
       ${file ? `<input type="text" maxlength="128" aria-label="File name pattern" data-wf="match" value="${e(w.match)}" placeholder="All files (*)">` : ''}
-    </div><small class="wf-path">${e(hint)}</small>`);
+    </div><small class="wf-path">${e(hint)}</small>
+    ${w.trigger === 'file_saved' ? `<div class="wf-inbox">${wfButton('inbox',icon('file') + 'Send file to Inbox','border')}
+      <small>Can't open that folder from this device? Send a text file here to run matching File saved workflows.</small></div>` : ''}`);
+}
+// The service Inbox folder may be private, so a local file is sent directly to matching hooks.
+// It stays in memory on the server and is never written to the folder or the workspace.
+function wfInbox() {
+  modal('Send file to Inbox', `<div class="wf-dialog">
+    <p>Runs every enabled, saved File saved workflow whose pattern matches the file name, as if the file was saved in the Inbox folder.
+      The file is not added to your workspace. Desktop steps still ask for approval each time.</p>
+    <input type="file" id="wf-inbox-file" aria-label="Text file to send">
+    <p role="alert" id="wf-inbox-error"></p>
+    <div class="buttons">${wfButton('inbox-send','Send to Inbox','primary')}</div>
+  </div>`);
+}
+async function wfInboxSend() {
+  const input = $('wf-inbox-file'), button = $('wf-inbox-send'), error = $('wf-inbox-error');
+  const file = input?.files?.[0];
+  if (button?.disabled) return;
+  if (!file) return input?.focus();
+  error.textContent = '';
+  if (!file.size || file.size > 250000) return error.textContent = 'Choose a non-empty UTF-8 text file of at most 250 KB.';
+  button.disabled = input.disabled = true;
+  try {
+    let content;
+    try {
+      content = new TextDecoder('utf-8', {fatal:true}).decode(await file.arrayBuffer());
+    } catch {
+      error.textContent = 'Only UTF-8 text files can be sent.';
+      return;
+    }
+    if (!$('modal').open || $('wf-inbox-file') !== input) return;
+    const result = await api('workflow/inbox', {name:file.name, content});
+    if (!result.matched) {
+      error.textContent = result.message;
+      return;
+    }
+    toast(result.message);
+    await refresh(true);
+    if ($('modal').open && $('wf-inbox-file') === input) wfHistory();
+  } catch (err) {
+    error.textContent = err.message;
+  } finally {
+    button.disabled = input.disabled = false;
+  }
 }
 function wfStep(step, i) {
   const {action} = step, w = wfDraft;
@@ -411,6 +455,8 @@ async function workflowAction(action, id) {
   if (action === 'draft') return wfDescribe();
   if (action === 'generate') return wfGenerate();
   if (action === 'history') return wfHistory();
+  if (action === 'inbox') return wfInbox();
+  if (action === 'inbox-send') return wfInboxSend();
   if (action === 'approve') {
     // Bind approval to the action displayed, even if another client has moved to the next step.
     const [key,token] = id.split('.');

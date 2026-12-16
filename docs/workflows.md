@@ -33,6 +33,14 @@ A draft starts with automatic runs disabled. Check the trigger, file filter and 
 
 The optional `match` filter applies to file names, with case-sensitive patterns such as `*.py` and `notes-*.md`. The Inbox is `~/Workflows/Inbox` in the Linux guest and `Workflows/Inbox` under the workspace data directory elsewhere. Enabling the first save hook creates the folder. The watcher checks once a second while the workspace runs. It waits for stable file metadata and skips preexisting files at startup, hidden files, links, subfolders and files owned by another user. Use nonempty UTF-8 text up to 250 KB. The watcher does not read arbitrary host folders.
 
+### Send file to Inbox
+
+On the appliance, the Inbox folder belongs to the private service account. To submit a file from a browser, open a **File saved** workflow and choose **Send file to Inbox** under its trigger. Pick a nonempty UTF-8 text file of up to 250 KB. Check which rules are enabled first. Every saved, enabled rule whose filename pattern matches can run, including rules other than the one on screen.
+
+Each submission is a separate event. The confirmation shows how many rules matched and opens **Runs**. When no rules match or the queue has too little space, the dialog explains why nothing started. If you lose the connection, check **Runs** before sending again.
+
+The service reads the file in memory. This skips the folder, Data map import and `file_imported` triggers. Run metadata includes the filename. A **Save** step can still create a copy of the input or result in Data map. Each desktop step needs your approval.
+
 ## What each step does
 
 A workflow contains one to eight ordered steps. **Review**, **Summarize** and **Prompt** replace the current text with a local model's response. A **Prompt** can start with just an instruction. Long inputs may be excerpted to fit the device's context budget. **Save** writes a fresh text file to Data map and passes the text along. It never overwrites the source or retriggers imports. To keep a model result, add **Save**. Unsaved previews are temporary.
@@ -41,6 +49,6 @@ A workflow contains one to eight ordered steps. **Review**, **Summarize** and **
 
 ## Execution and history
 
-The helper uses installed Ollama models only. Auto follows the local memory and thermal governor. A missing, busy or overheated model leaves an error to review. The helper never falls back to a cloud subscription. You can still use templates without model steps.
+The helper uses installed Ollama models only. Auto follows the local memory and thermal governor. A queued run waits for a busy local model. A missing model or a thermal pause can leave an error to review. The helper never falls back to a cloud subscription. You can still use templates without model steps.
 
-Runs execute in order. A run awaiting approval yields to other work. Review or stop it under **Runs**. Stopping, editing or deleting a rule prevents later steps in the affected runs. Completed actions remain in effect. After a restart, interrupted runs stay stopped. The workspace keeps rules and recent run metadata in its local SQLite database. Deleting a rule removes its run history. Remove any saved copies separately through Data map.
+The workspace allows 64 active runs, including up to 16 manual runs. A folder or import event beyond capacity appears as skipped. Runs execute in order. A run awaiting approval yields to other work. Review or stop it under **Runs**. Stopping, editing or deleting a rule prevents later steps in the affected runs. Completed actions remain in effect. After a restart, interrupted runs stay stopped and unstarted runs are marked skipped. Review their status before trying again. The workspace keeps rules and recent run metadata in its local SQLite database. Deleting a rule removes its run history. Remove any saved copies separately through Data map.

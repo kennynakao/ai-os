@@ -509,6 +509,8 @@ class Workflows:
                 return self._save(body)
             if action == "release":
                 return self._release(body)
+            if action == "inbox":
+                return self._inbox(body)
             key = _id(body.get("id"))
             if action in ("stop", "approve"):
                 work = self.live.get(key)
@@ -582,6 +584,42 @@ class Workflows:
         self._cancel_related(rule["id"], "Stopped because the workflow changed. Run it again to use the saved version.")
         self.rules[rule["id"]] = rule
         return {"workflow": deepcopy(rule)}
+
+    def _inbox(self, body):
+        """Send a small text file straight to enabled file_saved rules. Under the lock.
+
+        The service inbox folder may be private to the service account, so this
+        is the user-visible way to fire those hooks. Content stays in memory,
+        is never written as a plain file, and each submission gets its own run
+        key, so it cannot collide with an inbox scan or an ordinary import.
+        """
+        name, content = body.get("name"), body.get("content")
+        if not isinstance(name, str) or not isinstance(content, str):
+            raise ValueError("Choose a plain text file to send to the Inbox.")
+        if name.startswith(".") or len(name) > 128 or name.strip() != name:
+            raise ValueError("Use a simple file name.")
+        if len(content) > 250000:
+            raise ValueError("Choose a non-empty UTF-8 file of at most 250 KB.")
+        try:
+            content.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("Choose a non-empty UTF-8 file of at most 250 KB.") from None
+        validate_upload(name, content)
+        matched = [r for r in self.rules.values() if r["enabled"] and r["trigger"] == "file_saved"
+                   and fnmatchcase(name, r["match"] or "*")]
+        if not matched:
+            return {"submission": None, "matched": 0, "runs": [],
+                    "message": "No enabled File saved workflow matches " + name + ". Nothing ran."}
+        # Direct submissions have a caller who can retry. Do not silently
+        # skip part of a multi-rule submission when there is too little room.
+        if len(self.live) + len(matched) > MAX_LIVE:
+            raise ValueError("The workflow queue is full. Nothing ran. Wait for space, then try again.")
+        submission = uid()
+        runs = self._trigger("file_saved", name, content, ref=["inbox", submission])
+        count = len(matched)
+        return {"submission": submission, "matched": count, "runs": runs,
+                "message": "Sent " + name + " to " + str(count) + " matching workflow"
+                           + ("" if count == 1 else "s") + ". Desktop steps still ask for approval."}
 
     def _release(self, body):
         """Stop every run that reads a file, so the file can be deleted."""
@@ -843,20 +881,25 @@ class Workflows:
     # ----- events -----------------------------------------------------------
 
     def _trigger(self, trigger, source, text, *, ref, sources=()):
-        errors = []
+        """Launch every enabled matching rule. Return the new run IDs."""
+        errors, runs = [], []
         for rule in list(self.rules.values()):
             if not rule["enabled"] or rule["trigger"] != trigger:
                 continue
             if trigger.startswith("file_") and not fnmatchcase(source, rule["match"] or "*"):
                 continue
             try:
-                self._launch(rule, source, text, trigger=trigger, sources=sources,
-                             key=[trigger, rule["id"], rule["revision"], ref])
+                run = self._launch(rule, source, text, trigger=trigger, sources=sources,
+                                   key=[trigger, rule["id"], rule["revision"], ref])
             except Exception as err:
                 errors.append(err)
+            else:
+                if run:
+                    runs.append(run)
         if errors:
             # Rules that already succeeded are deduplicated if the caller retries.
             raise errors[0]
+        return runs
 
     def imported(self, fid):
         """Called after a successful import. Do not convert that success to a failure."""

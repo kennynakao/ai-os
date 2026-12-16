@@ -9,8 +9,9 @@ import unittest
 class WorkflowUITests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is optional")
     def test_visual_editor(self):
-        subprocess.run(["node", "-e", CLIENT], check=True, timeout=15,
-                       cwd=Path(__file__).resolve().parents[1] / "web")
+        result = subprocess.run(["node", "-e", CLIENT], check=True, text=True, stdout=subprocess.PIPE, timeout=15,
+                                cwd=Path(__file__).resolve().parents[1] / "web")
+        self.assertIn("client assertions complete", result.stdout)
 
 
 CLIENT = r"""
@@ -28,7 +29,7 @@ const state = {
   workflows:{items:[], templates:[template], runs:[], desktop:true, folder:'/home/ai/Workflows/Inbox'}
 };
 const box = {
-  state, $, view:'workflows', icon:g=>'['+g+']',
+  TextDecoder, state, $, view:'workflows', icon:g=>'['+g+']',
   btn:(cmd,id,text)=>'<button data-id="'+id+'">'+text+'</button>',
   e:v=>String(v ?? '').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),
   api:async (name,payload)=>{
@@ -162,5 +163,26 @@ const input = (dataset,value,id) => handlers.input({target:{dataset,value,id}});
   const html = $('wf-runs').innerHTML;
   assert(html.includes('Result unavailable') && !html.includes('View result'));
   assert(html.includes('Stop'));
+  // The same file must start at most one submission while an asynchronous read is pending.
+  await act('inbox');
+  assert($('inside').innerHTML.includes('id="wf-inbox-send"'));
+  const picker = $('wf-inbox-file'), send = $('wf-inbox-send');
+  const start = calls.length;
+  picker.files = [{name:'code.js', size:1, arrayBuffer:async () => new Uint8Array([255])}];
+  await act('inbox-send');
+  assert($('wf-inbox-error').textContent.includes('UTF-8'));
+  assert.equal(calls.length, start);
+  assert(!picker.disabled && !send.disabled);
+  picker.files = [{name:'code.js', size:2, arrayBuffer:async () => new Uint8Array([97,98])}];
+  const originalApi = box.api;
+  box.api = async (...args) => {
+    await originalApi(...args);
+    return {matched:1, message:'Sent'};
+  };
+  await Promise.all([act('inbox-send'), act('inbox-send')]);
+  assert.equal(calls.length, start+1);
+  assert.deepEqual(calls.at(-1), ['workflow/inbox', {name:'code.js',content:'ab'}]);
+  assert($('inside').innerHTML.includes('wf-runs'));
+  console.log("client assertions complete");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
