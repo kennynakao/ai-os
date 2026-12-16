@@ -1,6 +1,7 @@
 """Local, declarative hooks. Model output is data, never an executable instruction."""
 
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from copy import deepcopy
 from fnmatch import fnmatchcase
 import hashlib
@@ -288,11 +289,21 @@ class Workflows:
             guards.append(self._guard)
 
     def state(self):
+        with self.snapshot() as state:
+            return state
+
+    @contextmanager
+    def snapshot(self):
+        """Share one read transaction with the rest of a workspace refresh."""
         with self.lock:
-            # Retry unsaved outcomes in their own transactions, never nested.
+            # Retry failed writes separately and probe the desktop before
+            # opening the vault. Callers should only read the store here.
             self._recover()
-            with self.store.connect() as db:
-                return self._state(db)
+            desktop = desktop_actions.available()
+            with self.store.batch() as db:
+                state = self._state(db)
+                state["desktop"] = desktop
+                yield state
 
     def _state(self, db):
         # Every active or live run stays addressable, plus recent finished runs.
@@ -328,7 +339,7 @@ class Workflows:
             if row["id"] in self.outputs:
                 row["output"] = self.outputs[row["id"]]
         return dict(items=deepcopy(list(self.rules.values())), templates=templates(), runs=runs,
-                    desktop=desktop_actions.available(), folder=str(self.folder), warning=self.warning)
+                    folder=str(self.folder), warning=self.warning)
 
     # ----- unsaved outcomes -------------------------------------------------
 

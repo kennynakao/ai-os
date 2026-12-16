@@ -142,10 +142,16 @@ class Engine:
         # Any slow Ollama inventory check must happen outside the worker lock.
         inventory = self.inventory()
         with self.lock:
-            revision = self.store.revision + chat
-            result = {"revision": revision, "state": self.state(inventory)}
-            if since != revision:
-                result["turns"] = self.messages(chat) if chat else []
+            # Workflow recovery can change the cursor. Capture it after
+            # recovery and read every part of the view from one snapshot.
+            with self.workflows.snapshot() as workflows:
+                revision = self.store.revision + chat
+                fresh = since != revision
+                rows = self.store.state()
+                turns = self.store.messages(chat) if fresh and chat else []
+            result = {"revision": revision, "state": self._state_view(rows, inventory, workflows)}
+            if fresh:
+                result["turns"] = self._turns(turns)
             else:
                 result["updates"] = updates()
             return result
@@ -154,47 +160,52 @@ class Engine:
         if inventory is None:
             inventory = self.inventory()
         with self.lock:
-            state = self.store.state()
-            if self._unsettled:
-                state["storage_warning"] = (
-                    "Some results are only in memory. Free disk space and keep this workspace "
-                    "open while it retries saving."
-                )
-            modes = harness_modes(state["events"])
-            for item in state["jobs"]:
-                if item["kind"] == "chat":
-                    item["harness"] = modes.get(item["id"], "direct")
-                pending = self._unsettled.get(item["id"])
-                if pending:
-                    item["status"] = pending["status"]
-                    item["reason"] = pending["changes"].get("reason", item["reason"])
-                if item["id"] in self.active:
-                    # Progress only. A pending cloud message is loaded on demand by
-                    # the person who opens its review, never in ordinary sync.
-                    item["progress"] = self.active[item["id"]]["progress"]
-            plan = self.governor.snapshot(inventory, state["prefs"].get("compute", "auto"))
-            state.update(
-                # Active reviews stay visible even after newer jobs push them out of
-                # the bounded activity feed. Summaries only, never the message body.
-                reviews=self._pending_reviews(),
-                prefs_revision=prefs_revision(state["prefs"]),
-                workflows=self.workflows.state(),
-                compute=plan,
-                suggestions=compute.suggestions(plan["hardware"], inventory["models"]),
-                inventory=inventory,
-                harnesses=harnesses.HARNESSES,
-                cloud_models={k: providers.cloud_model(k) for k in CLOUD},
-                host={
-                    "os": platform.system(),
-                    "guest": os.getenv("AIOS_GUEST") == "1",
-                    "arch": platform.machine(),
-                    "python": platform.python_version(),
-                    "venv": sys.prefix,
-                    "home": str(self.store.home),
-                    "free": shutil.disk_usage(self.store.home).free,
-                },
+            with self.workflows.snapshot() as workflows:
+                rows = self.store.state()
+            return self._state_view(rows, inventory, workflows)
+
+    def _state_view(self, state, inventory, workflows):
+        """Add live data after releasing the vault lock. Hold self.lock."""
+        if self._unsettled:
+            state["storage_warning"] = (
+                "Some results are only in memory. Free disk space and keep this workspace "
+                "open while it retries saving."
             )
-            return state
+        modes = harness_modes(state["events"])
+        for item in state["jobs"]:
+            if item["kind"] == "chat":
+                item["harness"] = modes.get(item["id"], "direct")
+            pending = self._unsettled.get(item["id"])
+            if pending:
+                item["status"] = pending["status"]
+                item["reason"] = pending["changes"].get("reason", item["reason"])
+            if item["id"] in self.active:
+                # Progress only. A pending cloud message is loaded on demand by
+                # the person who opens its review, never in ordinary sync.
+                item["progress"] = self.active[item["id"]]["progress"]
+        plan = self.governor.snapshot(inventory, state["prefs"].get("compute", "auto"))
+        state.update(
+            # Active reviews stay visible even after newer jobs push them out of
+            # the bounded activity feed. Summaries only, never the message body.
+            reviews=self._pending_reviews(),
+            prefs_revision=prefs_revision(state["prefs"]),
+            workflows=workflows,
+            compute=plan,
+            suggestions=compute.suggestions(plan["hardware"], inventory["models"]),
+            inventory=inventory,
+            harnesses=harnesses.HARNESSES,
+            cloud_models={k: providers.cloud_model(k) for k in CLOUD},
+            host={
+                "os": platform.system(),
+                "guest": os.getenv("AIOS_GUEST") == "1",
+                "arch": platform.machine(),
+                "python": platform.python_version(),
+                "venv": sys.prefix,
+                "home": str(self.store.home),
+                "free": shutil.disk_usage(self.store.home).free,
+            },
+        )
+        return state
 
     def _waiting(self, job):
         run = self.active.get(job)
@@ -245,16 +256,19 @@ class Engine:
 
     def messages(self, chat):
         with self.lock:
-            rows = self.store.messages(checked(chat))
-            for row in rows:
-                row["harness"] = harness_modes(row["events"]).get(row["id"], "direct")
-                pending = self._unsettled.get(row["id"])
-                if pending:
-                    row["status"] = pending["status"]
-                    row.update({k: v for k, v in pending["changes"].items() if k in ("answer", "reason")})
-                if row["id"] in self.active:
-                    row["answer"] = self.active[row["id"]]["partial"]
-            return rows
+            return self._turns(self.store.messages(checked(chat)))
+
+    def _turns(self, rows):
+        """Overlay unsaved outcomes and live partial answers. Hold self.lock."""
+        for row in rows:
+            row["harness"] = harness_modes(row["events"]).get(row["id"], "direct")
+            pending = self._unsettled.get(row["id"])
+            if pending:
+                row["status"] = pending["status"]
+                row.update({k: v for k, v in pending["changes"].items() if k in ("answer", "reason")})
+            if row["id"] in self.active:
+                row["answer"] = self.active[row["id"]]["partial"]
+        return rows
 
     def submit(self, body):
         prompt = body.get("prompt")
@@ -284,27 +298,11 @@ class Engine:
             receipt = (identity, digest)
         inventory = self.inventory()
         with self.lock:
+            # Pending outcomes keep their own write, separate from this request.
             self._settle()
-            if receipt:
-                previous = self.store.submission(*receipt)
-                if previous:
-                    return previous
-            if expected is not None:
-                # Enforce the transcript the sender saw. Other clients can
-                # append or delete turns between rendering and clicking Send.
-                with self.store.connect() as db:
-                    latest = db.execute(
-                        "SELECT id FROM jobs WHERE chat=? AND kind='chat' ORDER BY created DESC,rowid DESC LIMIT 1",
-                        (chat,),
-                    ).fetchone()
-                if latest is None or latest["id"] != expected:
-                    raise StaleTurn("This conversation changed or was deleted. Review the latest messages and try again.")
-            if any(w["chat"] == chat for w in self.active.values()):
-                raise ValueError("Finish or stop the previous turn first.")
-            if len(self.active) >= 4:
-                raise ValueError("Finish another task first.")
-            prefs = self.store.prefs()
-            files = [self.store.file(fid) for fid in ids]
+            previous, prefs, files = self._submit_reads(receipt, chat, expected, ids)
+            if previous:
+                return previous
             size = len(prompt) + sum(len(f["content"]) for f in files)
             route = decide(body.get("model", "auto"), inventory, prefs, size, bool(files))
             plan = None
@@ -376,6 +374,43 @@ class Engine:
             if status == "running":
                 self._launch(job, work, "failed", "Could not start the task. Try again.")
             return {"id": job, "chat": chat}
+
+    def _submit_reads(self, receipt, chat, expected, ids):
+        """Everything submit needs from the workspace, from one decrypted snapshot.
+
+        Hold self.lock. Return (previous, prefs, files); previous is the saved
+        reply for an exact retry, in which case nothing else is read. Read-only:
+        the vault publishes nothing for it, so a successful chat still costs
+        exactly the job write in submit and the outcome write when it ends.
+
+        Checks keep their original order: a lost-reply retry is answered before
+        the stale-turn and busy checks, and those come before attachment errors.
+        Only in-memory checks and store reads run under the batch. A raised
+        ValueError (or StaleTurn) leaves it unchanged and releases the vault lock;
+        nothing here catches an error from a nested store call, which would
+        otherwise turn it into a failed batch.
+        """
+        with self.store.batch() as db:
+            if receipt:
+                previous = self.store.submission(*receipt)
+                if previous:
+                    return previous, None, None
+            if expected is not None:
+                # Enforce the transcript the sender saw. Other clients can
+                # append or delete turns between rendering and clicking Send.
+                latest = db.execute(
+                    "SELECT id FROM jobs WHERE chat=? AND kind='chat' ORDER BY created DESC,rowid DESC LIMIT 1",
+                    (chat,),
+                ).fetchone()
+                if latest is None or latest["id"] != expected:
+                    raise StaleTurn("This conversation changed or was deleted. Review the latest messages and try again.")
+            if any(w["chat"] == chat for w in self.active.values()):
+                raise ValueError("Finish or stop the previous turn first.")
+            if len(self.active) >= 4:
+                raise ValueError("Finish another task first.")
+            prefs = self.store.prefs()
+            files = [self.store.file(fid) for fid in ids]
+        return None, prefs, files
 
     def _payload(self, work, remote=False):
         if not remote and work.get("direct_input") is not None:

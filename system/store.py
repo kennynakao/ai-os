@@ -244,7 +244,7 @@ class Store:
 
     def search(self, query):
         with self.connect() as db:
-            db.execute("BEGIN")
+            self._read_begin(db)
             return {"matches": find_matches(db, query)}
 
     def file(self, fid):
@@ -361,7 +361,7 @@ class Store:
     def local_usage(self):
         """Read only counters and model names, across retained local generations."""
         with self.connect() as db:
-            db.execute("BEGIN")
+            self._read_begin(db)
             total = db.execute("""
                 SELECT count(*) AS runs, coalesce(sum(prompt),0) AS prompt,
                        coalesce(sum(tokens),0) AS tokens FROM local_runs
@@ -436,9 +436,16 @@ class Store:
                 (title, pinned, chat),
             )
 
+    @staticmethod
+    def _read_begin(db):
+        # A batch holds the workspace lock on an in-memory copy, so reads in it are
+        # already consistent. A second BEGIN there would fail and abort the batch.
+        if not db.in_transaction:
+            db.execute("BEGIN")
+
     def state(self):
         with self.connect() as db:
-            db.execute("BEGIN")
+            self._read_begin(db)
             prefs = self._prefs(db)
             # The activity feed is bounded. History includes every conversation,
             # even when later messages have pushed its first turn out of that feed.
@@ -490,7 +497,7 @@ class Store:
 
     def messages(self, chat):
         with self.connect() as db:
-            db.execute("BEGIN")
+            self._read_begin(db)
             turns = {
                 row["id"]: dict(row, events=[])
                 for row in db.execute(
