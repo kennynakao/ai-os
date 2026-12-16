@@ -1482,6 +1482,8 @@ pre {
 #storage-warning, #network { padding: 5px 16px; font-size: 13px; background: #403633; text-align: center; }
 #network button { text-decoration: underline; }
 #extras { align-items: center; min-height: 28px; }
+/* Recovery, Check status and Stop can appear together, one row each. */
+#extras .extras-group { display: flex; flex: 1 1 100%; flex-wrap: wrap; justify-content: center; align-items: center; gap: inherit; }
 #harness-note {
   padding: 4px 5px 0;
   border: none;

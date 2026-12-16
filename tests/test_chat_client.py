@@ -17,8 +17,21 @@ class ChatClientTests(unittest.TestCase):
                                 cwd=Path(__file__).resolve().parents[1] / "web")
         self.assertIn("client assertions complete", result.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is optional")
+    def test_draft_and_navigation_races(self):
+        cases = ("inactiveDeletion", "multipleDeletions", "lostReceiptDraft", "lateMove",
+                 "lateFile", "lateModel", "pendingControls", "stopControls",
+                 "failedSyncAfterDelete", "visibleTurn", "cloudStatus", "uploadOverflow",
+                 "replacedDuringUpload", "editedWhileUncertain", "staleFollowUp", "retryAfterAdvance")
+        for case in cases:
+            with self.subTest(case=case):
+                result = subprocess.run(["node", "-e", RACES, case], text=True, capture_output=True,
+                                        timeout=15, cwd=Path(__file__).resolve().parents[1] / "web")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("client assertions complete", result.stdout)
 
-CLIENT = r"""
+
+SHELL = r"""
 const assert = require('node:assert/strict');
 const vm = require('node:vm'), fs = require('node:fs');
 const A = 'a'.repeat(32), B = 'b'.repeat(32), R = 'c'.repeat(32);
@@ -96,6 +109,9 @@ async function syncNow(state, turns) {
   await p;
 }
 
+"""
+
+CLIENT = SHELL + r"""
 (async () => {
   await syncNow(base(), []);
   assert.equal(run('shown'), '');
@@ -294,6 +310,267 @@ async function syncNow(state, turns) {
   await saving;
   assert.match(elements.message.textContent, /another window/);
   console.log("client assertions complete");
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+"""
+
+
+RACES = SHELL + r"""
+const id1 = '1'.repeat(32);
+const full = (ids = [A, B]) => base({
+  chats: chats(...ids), files: [{id: id1, name: 'a.txt', size: 1, chars: 1}],
+});
+async function jump(key, snapshot = full()) {
+  const p = run(`go("chat","${key}")`);
+  await sync(snapshot, key ? (key === A ? [turnA] : [turnB]) : []);
+  await p;
+}
+async function moveDraft(snapshot) {
+  const p = run('action("orphan-move","")');
+  await flush();
+  if (open('sync').length) await sync(snapshot, []);
+  await p;
+}
+async function noReceipt() {
+  type('lost receipt');
+  const sending = submit();
+  await flush();
+  const req = take('submit');
+  req.reject(Error('offline'));
+  await sending;
+  return req.body;
+}
+function fullWithUploads(files) {
+  const snapshot = full();
+  snapshot.files.push(...files);
+  return snapshot;
+}
+async function startUpload(count) {
+  ctx.TextDecoder = TextDecoder;
+  const files = Array.from('def0'.slice(0, count), letter =>
+    ({id: letter.repeat(32), name: letter + '.txt', size: 3, chars: 3}));
+  ctx.testFiles = files.map(f => ({...f, arrayBuffer: async () => new Uint8Array([97, 98, 99])}));
+  type('Draft before upload');
+  const upload = run('upload(testFiles, true)');
+  await flush();
+  return {files, request: take('upload-many'), upload};
+}
+const cases = {
+  async staleFollowUp() {
+    await jump(A);
+    type('Before the new reply');
+    await run(`action("usefile","${id1}")`);
+    const sending = submit();
+    await flush();
+    const req = take('submit');
+    assert.equal(req.body.expected_last_turn, turnA.id);
+    reply(req, {error: 'Conversation changed.', code: 'stale_turn'}, 400);
+    await flush();
+    assert.equal(elements.send.disabled, true, 'Do not send against a stale transcript');
+    assert.equal(elements.prompt.value, 'Before the new reply');
+    await sync(full(), [turnA, turn(5, 'From the phone')]);
+    await sending;
+    await flush();
+    assert.equal(elements.send.disabled, false);
+    assert.equal(elements.prompt.value, 'Before the new reply');
+    assert.deepEqual(Array.from(run('attached')), [id1]);
+    assert.match(elements.pane.innerHTML, /From the phone/);
+    assert.equal(open('submit').length, 0);
+  },
+  async retryAfterAdvance() {
+    await jump(A);
+    const original = await noReceipt();
+    const check = run('action("check-status","")');
+    await flush();
+    reply(take('submission-status'), {receipt: null});
+    await check;
+    // The server accepted the first attempt just after the status lookup.
+    const accepted = turn(7, original.prompt);
+    await syncNow(full(), [turnA, accepted]);
+    const sending = submit();
+    await flush();
+    const retry = take('submit');
+    assert.deepEqual(retry.body, original);
+    reply(retry, {id: accepted.id, chat: A});
+    await sync(full(), [turnA, accepted]);
+    await sending;
+    assert.equal(elements.prompt.value, '');
+    assert.equal(open('submit').length, 0);
+  },
+  async uploadOverflow() {
+    const {files, request, upload} = await startUpload(4);
+    await run(`action("usefile","${id1}")`);
+    reply(request, {ids: files.map(f => f.id)});
+    await sync(fullWithUploads(files), []);
+    await upload;
+    assert(run('attached.length') <= 4, 'Fifth attachment would block server acceptance');
+    assert.equal(new Set(run('attached')).size, run('attached.length'));
+  },
+  async replacedDuringUpload() {
+    const {files, request, upload} = await startUpload(1);
+    const clear = run('action("new", "")');
+    await flush();
+    if (open('sync').length) await sync(full(), []);
+    await clear;
+    const replaced = elements.prompt.value === '';
+    if (replaced) type('Unrelated new draft');
+    reply(request, {ids: [files[0].id]});
+    await sync(fullWithUploads(files), []);
+    await upload;
+    if (replaced) assert.equal(run('attached.length'), 0, 'The old upload is for a different draft');
+    else assert.equal(elements.prompt.value, 'Draft before upload');
+  },
+  async editedWhileUncertain() {
+    await noReceipt();
+    type('Independent blank draft');
+    const check = run('action("check-status", "")');
+    await flush();
+    reply(take('submission-status'), {receipt: {chat: A, id: turnA.id}});
+    await flush();
+    if (open('sync').length) await sync(full(), run('chat') === A ? [turnA] : []);
+    await check;
+    if (run('chat') === A) await jump('');
+    assert.equal(elements.prompt.value, 'Independent blank draft');
+  },
+  async cloudStatus() {
+    const reviewing = base({reviews: [{id: R, chat: A, model: 'openai', title: 'Q'}]});
+    await syncNow(reviewing, []);
+    const opening = run(`review('${R}')`);
+    await flush();
+    reply(take('review'), {id: R, chat: A, model: 'openai', provider_model: 'gpt-x',
+      message: 'Private', digest: 'd'.repeat(64)});
+    await opening;
+    assert.ok(run('consent'));
+    let notice = '';
+    $el('review-message').insertAdjacentHTML = (_, markup) => { notice = markup; };
+    // A second device has sent the request. No claim of non-delivery is safe.
+    await syncNow(base({jobs: [{...turnA, id:R, chat:A, kind:'chat', title:'Private', model:'openai'}]}), []);
+    assert.equal(run('consent'), null);
+    assert.doesNotMatch(notice + elements.inside.innerHTML, /nothing was sent/i);
+  },
+
+  async inactiveDeletion() {
+    await jump(A);
+    type('unsent A');
+    await jump(B);
+    type('unsent B');
+    await syncNow(full([B]), [turnB]);
+    assert.match(elements.extras.innerHTML, /orphan-move/);
+    assert.equal(elements.prompt.value, 'unsent B');
+    await moveDraft(full([B]));
+    assert.equal(elements.prompt.value, 'unsent A');
+    await jump(B, full([B]));
+    assert.equal(elements.prompt.value, 'unsent B');
+  },
+  async multipleDeletions() {
+    await jump(A);
+    type('unsent A');
+    await run(`action("usefile","${id1}")`);
+    await syncNow(full([B]), []);
+    await jump(B, full([B]));
+    type('unsent B');
+    // Declining to replace an existing draft must not discard the later one either.
+    ctx.confirm = () => false;
+    await syncNow(full([]), []);
+    ctx.confirm = () => true;
+    const recovered = {};
+    for (let n = 0; n < 2; ++n) {
+      assert.match(elements.extras.innerHTML, /orphan-move/);
+      await moveDraft(full([]));
+      recovered[elements.prompt.value] = Array.from(run('attached'));
+    }
+    assert.deepEqual(recovered, {'unsent A': [id1], 'unsent B': []});
+    assert.doesNotMatch(elements.extras.innerHTML, /orphan-move/);
+  },
+  async lostReceiptDraft() {
+    const req = await noReceipt();
+    assert.equal(req.expected_last_turn, undefined);
+    // Chat A was created by the server despite the lost response. It has its own draft.
+    await jump(A);
+    type('follow-up in A');
+    await run(`action("usefile","${id1}")`);
+    await jump('');
+    const checking = run('action("check-status","")');
+    await flush();
+    reply(take('submission-status'), {receipt: {id: turnA.id, chat: A}});
+    await sync(full(), [turnA]);
+    await checking;
+    if (run('chat') !== A) await jump(A);
+    assert.equal(elements.prompt.value, 'follow-up in A');
+    assert.deepEqual(Array.from(run('attached')), [id1]);
+  },
+  async lateMove() {
+    await jump(A);
+    type('unsent A');
+    await syncNow(full([B]), []);
+    await jump(B, full([B]));
+    const moving = run('action("orphan-move","")');
+    await flush();
+    const late = take('sync');
+    await jump(B, full([B]));
+    reply(late, {revision: 'late', state: full([B]), turns: []});
+    await moving;
+    assert.equal(run('chat'), B);
+    assert.equal(elements.prompt.value, '');
+  },
+  async lateFile() { await lateAction('usefile', id1, 'data'); },
+  async lateModel() { await lateAction('use', 'openai', 'library'); },
+  async pendingControls() {
+    await jump(A);
+    type('unsent A');
+    await syncNow(full([B]), []);
+    await jump(B, full([B]));
+    await noReceipt();
+    assert.match(elements.extras.innerHTML, /check-status/);
+    assert.match(elements.extras.innerHTML, /orphan-move/);
+  },
+  async stopControls() {
+    await jump(A);
+    type('unsent A');
+    await syncNow(full([B]), []);
+    await jump(B, full([B]));
+    await syncNow(full([B]), [{...turnB, status: 'running'}]);
+    assert.match(elements.extras.innerHTML, /data-act="stop"/);
+    assert.match(elements.extras.innerHTML, /orphan-move/);
+  },
+  async failedSyncAfterDelete() {
+    await jump(A);
+    type('unsent A');
+    const del = run(`action("delete-chat","${A}")`);
+    await flush();
+    reply(take('delete'), {});
+    await flush();
+    take('sync').reject(Error('network lost'));
+    await del.catch(() => {});
+    assert.doesNotMatch(elements.pane.innerHTML, /Question A/);
+    assert.equal(run('chat'), '');
+    assert.match(elements.extras.innerHTML, /orphan-move/);
+  },
+  async visibleTurn() {
+    await jump(A);
+    const last = turn(3, 'Newer question');
+    await syncNow(full(), [turnA, last]);
+    const req = await noReceipt();
+    assert.equal(req.expected_last_turn, last.id);
+    assert.equal(req.chat, A);
+  },
+};
+async function lateAction(action, id, screen) {
+  await jump(A);
+  run(`view="${screen}"`);
+  const adding = run(`action("${action}","${id}")`);
+  await flush();
+  const late = take('sync');
+  await jump(B);
+  reply(late, {revision: 'late', state: full(), turns: [turnA]});
+  await adding;
+  assert.equal(run('chat'), B);
+  assert.equal(run('attached.length'), 0);
+  assert.equal(run('model'), 'auto');
+}
+(async () => {
+  await syncNow(full(), []);
+  await cases[process.argv[1]]();
+  console.log('client assertions complete');
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 """
 

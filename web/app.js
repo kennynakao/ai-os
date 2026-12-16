@@ -101,6 +101,11 @@ let state,
 // until the server confirms a job, so a retry never schedules duplicate work.
 const ops = new Map();
 const transcriptReady = () => shown === chat;
+// ID of the latest turn on screen, or '' when there is no valid one.
+const lastTurnId = () => {
+  const id = turns[turns.length - 1]?.id;
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) ? id : '';
+};
 const hostName = () => (state.host.os === 'Darwin' ? 'This Mac' : state.host.os + ' · ' + state.host.arch);
 const display = (m) =>
   ({ openai: 'OpenAI', anthropic: 'Claude', auto: 'Auto', search: 'File search', offline: 'Offline' })[m] ||
@@ -123,7 +128,12 @@ async function api(path, body) {
   } catch {
     throw failure('The workspace response was incomplete.', response.ok || !(response.status < 500), response.status);
   }
-  if (!response.ok) throw failure(result?.error || 'Request failed.', !(response.status < 500), response.status);
+  if (!response.ok) {
+    const err = failure(result?.error || 'Request failed.', !(response.status < 500), response.status);
+    // The chat gained a turn this screen has not shown (submit with expected_last_turn).
+    err.stale = response.status === 400 && (result?.stale === true || result?.code === 'stale_turn');
+    throw err;
+  }
   return result;
 }
 function operationId() {
@@ -589,6 +599,8 @@ async function refresh(force = false, polling = false) {
       restoreDraft('');
       writeLocation(true);
     }
+    // Drafts for other chats deleted elsewhere stay recoverable too.
+    if (state.chats) sweepDeleted(state.chats);
     if (['openai', 'anthropic'].includes(model) &&
         (state.prefs.cloud !== 'ask' || !state.inventory.cloud.includes(model))) model = 'auto';
     render(force);
@@ -640,7 +652,7 @@ async function review(id) {
       !/^[0-9a-f]{64}$/.test(preview.digest)))
     problem = 'This request changed or is no longer pending.';
   if (problem) {
-    reviewDialog(id, current || pending, `<div class="notice">${e(problem)} Nothing was sent.</div>`, false);
+    reviewDialog(id, current || pending, `<div class="notice">${e(problem)} Check Activity for the request status.</div>`, false);
     return;
   }
   reviewDialog(id, current,
@@ -655,7 +667,7 @@ function staleReview() {
   const send = $('inside')?.querySelector('[data-act="approve"]');
   if (send) send.disabled = true;
   const message = $('review-message');
-  if (message) message.insertAdjacentHTML('beforebegin', '<div class="notice">This request is no longer pending. Nothing was sent.</div>');
+  if (message) message.insertAdjacentHTML('beforebegin', '<div class="notice">This preview is no longer current. Check Activity for the request status.</div>');
 }
 async function approve(id) {
   const granted = consent;
@@ -671,7 +683,9 @@ async function approve(id) {
 async function upload(list, use) {
   if (!list.length || importing) return;
   if (list.length + (use ? attached.length : 0) > 4) throw Error('Attach up to four files.');
-  const target = chat;
+  // A new draft can replace another in the same blank chat. Keep a
+  // reference to the original list so a late upload cannot cross drafts.
+  const target = chat, sources = attached, ticket = navigation;
   importing = true;
   if (view === 'chat') updateComposer();
   try {
@@ -688,13 +702,13 @@ async function upload(list, use) {
       items.push({ name: file.name, content });
     }
     const result = await api('upload-many', {items});
-    if (use && chat === target) {
+    const current = () => chat === target && attached === sources && ticket === navigation;
+    if (use && current() && attached.length + result.ids.length <= 4) {
       attached.push(...result.ids);
       saveDraft();
-    }
-    if (use && chat !== target) toast('Files imported. Attach them from the data map.');
+    } else if (use) toast('Files imported. Attach them from the data map.');
     await refresh();
-    if (use && view === 'chat' && target === chat) $('prompt').focus();
+    if (use && view === 'chat' && current()) $('prompt').focus();
   } finally {
     importing = false;
     if (view === 'chat') updateComposer();
@@ -711,6 +725,16 @@ function choose() {
     btn('upload', '', icon('plus') + 'Import from device', 'border') +
       `<div class="panel">${state.files.filter((f) => !attached.includes(f.id)).map((f) => btn('usefile', f.id, icon('file') + '<span class="cut">' + e(f.name) + '</span><span class="spacer"></span>' + icon('plus'), 'row')).join('')}</div>`,
   );
+}
+// Switch to the chat view of the current conversation. Resolves false when the
+// writer navigated elsewhere while it loaded, so a late file or model choice
+// cannot land in another conversation's draft. Network errors still propagate.
+async function openComposer() {
+  const target = chat;
+  const opening = go('chat');
+  const ticket = navigation;
+  await opening;
+  return ticket === navigation && chat === target && view === 'chat' && !locked;
 }
 async function action(a, id) {
   if (a === 'reconnect') return tick();
@@ -738,7 +762,7 @@ async function action(a, id) {
     if (item) await updateChat(id, {pinned: !item.pinned});
     return;
   }
-  if (a === 'copy' || a === 'reuse') return replyAction(a, id);
+  if (a === 'copy' || a === 'reuse' || a === 'continue') return replyAction(a, id);
   if (a === 'start-harness') {
     pickHarness(id);
     if (required(currentHarness())) choose();
@@ -763,8 +787,9 @@ async function action(a, id) {
   if (a === 'tab') return go(id);
   if (a === 'chat') return go('chat', id);
   if (a === 'use') {
-    if (view !== 'chat') await go('chat');
-    else close();
+    if (view !== 'chat') {
+      if (!(await openComposer())) return toast('The chat changed before the model was selected. Choose it again.');
+    } else close();
     model = id;
     saveDraft();
     if (model === 'search' && harness !== 'direct')
@@ -786,7 +811,9 @@ async function action(a, id) {
     return;
   }
   if (a === 'usefile') {
-    if (view !== 'chat') await go('chat');
+    if (view !== 'chat' && !(await openComposer()))
+      return toast('The chat changed before the file was attached. Attach it again.');
+    if (importing) return toast('Wait for the file import to finish.');
     if (attached.length >= 4) throw Error('Attach up to four files.');
     if (!attached.includes(id)) attached.push(id);
     saveDraft();
@@ -861,9 +888,15 @@ async function action(a, id) {
         chat = '';
         shown = '';
         turns = [];
+        revision = '';
         restoreDraft('');
         writeLocation(true);
       }
+      // The server confirmed the delete. Drop it from this screen now, so a failed
+      // refresh cannot leave the deleted conversation visible.
+      if (Array.isArray(state.chats)) state.chats = state.chats.filter((item) => item.id !== id);
+      state.jobs = state.jobs.filter((job) => !(job.kind === 'chat' && job.chat === id));
+      render(true);
     } else saveDraft();
     await refresh(true);
   }
@@ -925,6 +958,7 @@ async function deliver(key, checkOnly = false) {
   if (!op || locked) return;
   locked = true;
   compose();
+  let reload = false;
   try {
     let res;
     try {
@@ -944,6 +978,13 @@ async function deliver(key, checkOnly = false) {
     } catch (err) {
       if (!err.uncertain) ops.delete(key);
       else toast('No confirmation received. Your message may have been sent. Use Check status before sending again.');
+      if (err.stale) {
+        // Another window added a turn. Nothing was sent; keep the draft and show the latest.
+        toast((err.message || 'This chat changed.') + ' Your draft was kept. Review the latest reply before sending.');
+        reload = chat === key;
+        if (reload) shown = null;  // Do not send again against a stale transcript.
+        return;
+      }
       if (!err.uncertain) fail(err);
       return;
     }
@@ -957,12 +998,26 @@ async function deliver(key, checkOnly = false) {
         $('prompt').style.height = '';
       }
       discardDraft(key);
-      if (res.chat !== chat) {
+      const kept = draftCache.get(res.chat);
+      if (res.chat !== chat && (kept?.text?.trim() || kept?.files?.length ||
+          $('prompt').value.trim() || attached.length)) {
+        // Either composer may have been edited since the original request.
+        // Keep each draft under its own key when the receipt arrives.
+        saveDraft();
         chat = res.chat;
         shown = null;
         turns = [];
+        revision = '';
+        restoreDraft(chat);
+        compose();
+      } else {
+        if (res.chat !== chat) {
+          chat = res.chat;
+          shown = null;
+          turns = [];
+        }
+        saveDraft();
       }
-      saveDraft();
       writeLocation();
     } else {
       if (matchesOperation(op.body, draftCache.get(key))) discardDraft(key);
@@ -974,6 +1029,11 @@ async function deliver(key, checkOnly = false) {
     locked = false;
     compose();
     if (!$('modal').open) $('prompt').focus();
+    if (reload) {
+      // Reload the full transcript; the draft stays in the composer.
+      revision = '';
+      refresh(true).catch(() => {});
+    }
   }
 }
 $('ask').addEventListener('submit', async (ev) => {
@@ -981,11 +1041,21 @@ $('ask').addEventListener('submit', async (ev) => {
   const prompt = $('prompt').value.trim();
   if (!prompt || locked || importing || $('send').disabled || turns.some(active) || syncHarness()) return;
   if (!transcriptReady() || ops.has(chat)) return;
+  // An existing chat is sent against the latest turn on screen, so the server can
+  // refuse a message written without seeing a newer reply. No valid turn, no send.
+  const last = chat ? lastTurnId() : '';
+  if (chat && !last) return;
   // The destination is the chat whose transcript is confirmed on screen.
   const previous = retryable.get(chat);
-  const request_id = previous && matchesOperation(previous, currentDraft()) ? previous.request_id : operationId();
+  // A late receipt is bound to the entire original body, including its turn.
+  // Retrying an unchanged draft must ask about that same intent.
+  const retry = previous && matchesOperation(previous, currentDraft());
   retryable.delete(chat);
-  ops.set(chat, { body: { chat, prompt, model, harness: currentHarness().id, files: attached.slice(), request_id } });
+  const body = retry ? previous : {
+    chat, prompt, model, harness: currentHarness().id, files: attached.slice(), request_id: operationId()
+  };
+  if (!retry && last) body.expected_last_turn = last;
+  ops.set(chat, { body });
   await deliver(chat).catch(fail);
 });
 $('prompt').addEventListener('input', () => {

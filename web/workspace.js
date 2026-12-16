@@ -9,9 +9,19 @@ function saveDraft() {
 function discardDraft(id) {
   draftCache.delete(id);
 }
-// Unsent text whose conversation was deleted. It stays in this tab, apart from
+// Unsent text whose conversation was deleted. Each stays in this tab, apart from
 // any chat, until the writer copies it, moves it to a new chat or discards it.
+// Several can wait at once; `orphan` is the one offered now (newest first).
+const orphanQueue = [];
 let orphan = null;
+function syncOrphan() {
+  orphan = orphanQueue[0] || null;
+}
+function dropOrphan(item) {
+  const i = orphanQueue.indexOf(item);
+  if (i >= 0) orphanQueue.splice(i, 1);
+  syncOrphan();
+}
 function rescueDraft(id) {
   const value = id === chat
     ? { text: $('prompt').value, files: [...attached], model, harness }
@@ -20,9 +30,24 @@ function rescueDraft(id) {
   const text = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
   const files = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
   if (!text.trim() && !files.length) return;
-  if (orphan && !confirm('Another chat with an unsent draft was deleted. Replace the draft you have not recovered yet?')) return;
-  orphan = { text, files, model: value.model, harness: value.harness };
-  toast('This chat was deleted. Your unsent draft was kept below.');
+  // Never ask to replace: a declined prompt used to lose one of the drafts.
+  orphanQueue.unshift({ text, files, model: value.model, harness: value.harness });
+  syncOrphan();
+  toast(id === chat ? 'This chat was deleted. Your unsent draft was kept below.'
+    : 'A chat with an unsent draft was deleted. The draft was kept below.');
+}
+// Rescue drafts held in this tab for conversations that no longer exist,
+// including ones in tabs of the history that are not open now.
+function sweepDeleted(chats) {
+  if (!Array.isArray(chats)) return;
+  const known = new Set(chats.map((item) => item.id));
+  const ids = new Set([...draftCache.keys(), ...ops.keys(), ...retryable.keys()]);
+  for (const id of ids) {
+    if (!id || id === chat || known.has(id)) continue;
+    rescueDraft(id);
+    ops.delete(id);
+    retryable.delete(id);
+  }
 }
 async function recoverDraft(choice) {
   const item = orphan;
@@ -39,15 +64,19 @@ async function recoverDraft(choice) {
   }
   if (choice === 'discard') {
     if (!confirm('Discard the recovered draft? This cannot be undone.')) return;
-    orphan = null;
+    dropOrphan(item);
     return compose();
   }
   if (choice !== 'move') return;
-  await go('chat', '');
-  if (orphan !== item) return;
+  const opening = go('chat', '');
+  const ticket = navigation;
+  await opening;
+  // The writer may have opened another conversation while this one loaded.
+  if (ticket !== navigation || chat !== '' || view !== 'chat' || locked) return;
+  if (!orphanQueue.includes(item)) return;
   if (($('prompt').value.trim() || attached.length) &&
       !confirm('Replace the draft in the new chat with the recovered text?')) return;
-  orphan = null;
+  dropOrphan(item);
   $('prompt').value = item.text;
   attached = item.files;
   if (typeof item.model === 'string') model = item.model;
@@ -78,8 +107,12 @@ function writeLocation(replace = false) {
   const hash = '#' + view + (view === 'chat' && chat ? '/' + chat : '');
   if (location.hash !== hash) window.history[replace ? 'replaceState' : 'pushState'](null, '', hash);
 }
+// Bumped by every navigation. Work that awaits go() compares it afterwards so a
+// late reply cannot write into a conversation or view the writer has since left.
+let navigation = 0;
 async function go(k, c, fromBrowser = false) {
   if (locked) return;
+  navigation++;
   close();
   toggleHistory(false);
   const switching = c !== undefined && c !== chat;
@@ -258,19 +291,29 @@ function updateComposer() {
   if (gone || (hold && !overflow)) $('send').disabled = true;
   // Never send while the screen shows another chat, or while an earlier send is unconfirmed.
   const unsure = ops.get(chat);
-  if (!transcriptReady() || unsure) $('send').disabled = true;
+  // An existing chat is sent against its latest displayed turn. Without one, wait for a reload.
+  if (!transcriptReady() || unsure || (chat && !lastTurnId())) $('send').disabled = true;
+  // Recovery, Check status and Stop are independent; none may hide another.
+  const groups = [];
   if (orphan) {
-    html = '<small>Unsent draft from a deleted chat.</small>' +
+    const more = orphanQueue.length - 1;
+    groups.push('<small>Unsent draft from a deleted chat' + (more > 0 ? ' · ' + more + ' more waiting' : '') + '.</small>' +
       btn('orphan-copy','',icon('copy') + 'Copy','chip') +
       btn('orphan-move','',icon('plus') + 'Move to new chat','chip') +
-      btn('orphan-discard','',icon('trash') + 'Discard','chip');
-  } else if (unsure && !locked) {
-    html = '<small>No confirmation received. Check before sending again.</small>' +
-      btn('check-status','',icon('refresh') + 'Check status','border');
-  } else if (task) {
-    html = btn('trace',task.id,icon('pulse') + 'View activity','chip');
-    if (task.status === 'approval') html += btn('review',task.id,'Review request','border');
-    else if (task.status !== 'stopping') html += btn('stop',task.id,icon('stop') + 'Stop generating','chip');
+      btn('orphan-discard','',icon('trash') + 'Discard','chip'));
+  }
+  if (unsure && !locked) {
+    groups.push('<small>No confirmation received. Check before sending again.</small>' +
+      btn('check-status','',icon('refresh') + 'Check status','border'));
+  }
+  if (task) {
+    let controls = btn('trace',task.id,icon('pulse') + 'View activity','chip');
+    if (task.status === 'approval') controls += btn('review',task.id,'Review request','border');
+    else if (task.status !== 'stopping') controls += btn('stop',task.id,icon('stop') + 'Stop generating','chip');
+    groups.push(controls);
+  }
+  if ((unsure && !locked) || task) {
+    // Status controls already explain why Send is off.
   } else if (gone) {
     html = '<small class="missing">' + (gone === 1 ? 'An attached file was' : gone + ' attached files were') +
       ' deleted. Remove ' + (gone === 1 ? 'it' : 'them') + ' to send.</small>';
@@ -292,9 +335,13 @@ function updateComposer() {
     html = btn('start-harness','research',icon('search')+'Research files','chip') +
       btn('start-harness','compare',icon('compare')+'Compare files','chip') +
       btn('quick-actions','',icon('magic')+'Quick actions','chip');
-  } else {
+  } else if (!orphan) {
     html = '<small>Enter to send · Shift + Enter for a new line</small>';
   }
+  if (html) groups.push(html);
+  html = groups.length > 1
+    ? groups.map((group) => '<div class="extras-group">' + group + '</div>').join('')
+    : groups.join('');
   if (html !== lastFooter) {
     footer.innerHTML = html;
     lastFooter = html;
@@ -304,6 +351,13 @@ function updateComposer() {
 function sourceFiles(turn) {
   return (turn.events || []).filter((event) => event.action === 'read')
     .map((event) => state.files.find((file) => file.id === event.asset)).filter(Boolean);
+}
+
+// Only Direct local chat includes the preceding answer. Never attach old
+// files or hand a continuation to Auto, a cloud provider or File search.
+function canContinue(turn) {
+  return turn === turns[turns.length - 1] && turn.status === 'done' && turn.answer &&
+    state.inventory.models.some(item => item.name === turn.model);
 }
 
 function transcript() {
@@ -329,6 +383,7 @@ function transcript() {
         ${turn.status !== 'done' ? status(turn) : ''}</div>
       ${content}
       <div class="buttons reply-actions">
+        ${canContinue(turn) ? btn('continue',turn.id,icon('play')+'Continue','fine','Draft a local follow-up in Direct') : ''}
         ${turn.answer && !pending ? btn('copy',turn.id,icon('copy')+'Copy','fine') : ''}
         ${turn.answer && !pending && files ? btn('check-sources',turn.id,icon('compare')+'Check sources','fine') : ''}
         ${turn.answer && !pending ? btn('save-answer',turn.id,icon('save')+'Save as file','fine') : ''}
@@ -352,6 +407,18 @@ async function replyAction(action, id) {
     return;
   }
   if (($('prompt').value.trim() || attached.length) && !confirm('Replace the current draft and its attachments?')) return;
+  if (action === 'continue') {
+    if (!canContinue(turn) || !transcriptReady() || importing || ops.has(chat)) return;
+    model = turn.model;
+    harness = 'direct';
+    attached = [];
+    $('prompt').value = 'Continue';
+    compose();
+    saveDraft();
+    fitPrompt();
+    $('prompt').focus();
+    return;
+  }
   $('prompt').value = turn.question;
   // Keep every original source, including deleted ones, so Send stays disabled
   // until the user deliberately removes them.

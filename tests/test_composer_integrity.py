@@ -17,6 +17,9 @@ class ComposerIntegrityTests(unittest.TestCase):
     def test_navigation_recovers_without_a_subsequent_write(self):
         self.check_client("reconnect")
 
+    def test_continue_stages_a_direct_followup_only_for_a_local_reply(self):
+        self.check_client("continue")
+
     def test_compare_displays_files_in_submission_order(self):
         self.check_client("order")
 
@@ -107,6 +110,40 @@ const submit = () => el('ask').onsubmit({preventDefault(){}});
     return;
   }
   await sync();
+  if (mode === 'continue') {
+    run(`chat = shown = 'd'.repeat(32);
+      state.harnesses.push({id:'editor',name:'Editor',min_files:0});
+      harness = 'editor'; model = 'openai';
+      turns = [{id:'11111111111111111111111111111111',model:'local:1b',harness:'editor',question:'Draft',answer:'Start',status:'done'},
+               {id:'22222222222222222222222222222222',model:'local:1b',harness:'editor',question:'Draft',answer:'End',status:'done'}];
+    `);
+    const matches = () => run('transcript()').match(/data-act="continue" data-id="[^"]+"/g) || [];
+    assert.deepEqual(matches(), ['data-act="continue" data-id="22222222222222222222222222222222"']);
+    type('Do not erase');
+    await run("action('continue','22222222222222222222222222222222')");
+    assert.equal(el('prompt').value,'Do not erase');
+    type('');
+    await run("action('continue','11111111111111111111111111111111')");
+    assert.equal(el('prompt').value,'');
+    await run("action('continue','22222222222222222222222222222222')");
+    assert.equal(el('prompt').value,'Continue');
+    assert.equal(run('currentHarness().id'),'direct');
+    assert.equal(run('model'),'local:1b');
+    assert.equal(run('attached.length'),0);
+    assert.equal(submissions.length,0);
+    run("turns[1].model='openai'");
+    assert.equal(matches().length,0);
+    run("turns[1].model='local:1b'; turns[1].status='stopped'");
+    assert.equal(matches().length,0);
+    run("turns[1].status='done'");
+    await submit();
+    assert.equal(submissions[0].expected_last_turn,'2'.repeat(32));
+    assert.equal(submissions[0].harness,'direct');
+    assert.equal(submissions[0].model,'local:1b');
+    assert.equal(submissions[0].chat,'d'.repeat(32));
+    assert.deepEqual(submissions[0].files,[]);
+    return;
+  }
   type('Review this');
   assert.equal(el('send').disabled, false);
   if (mode === 'order') {
