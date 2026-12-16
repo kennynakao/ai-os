@@ -109,7 +109,15 @@ def exercise(seed, clients, rounds):
                                                 for n in range(clients)]))
             require(note['version'] == i + 1 and note == post('memory/get', {})[1], 'context race')
             item = dict(name='demo-%s.txt' % i, content='sapphire sample Δ\n' * rng.randrange(1, 105))
-            fid = post('upload-many', dict(items=[item]))[1]['ids'][0]
+            selection = dict(items=[item], request_id='%032x' % rng.getrandbits(128))
+            replay = dict(selection, replay_only=True)
+            post('upload-many', replay, (400,))
+            uploads = race('upload-many', [selection] * clients)
+            fid = uploads[0][1]['ids'][0]
+            require(all(code == 200 and result['ids'] == [fid] for code, result in uploads), 'import split')
+            require(sum(bool(data.get('replayed')) for _, data in uploads) == clients - 1, 'duplicate import')
+            changed = dict(selection, items=[dict(item, content='different text')])
+            post('upload-many', changed, (400,))
             intent = dict(prompt='sapphire', model='search', files=[fid], request_id='%032x' % rng.getrandbits(128))
             refs = race('submit', [intent] * clients)
             require(all(x == refs[0] and x[0] == 200 for x in refs), 'receipt split')
@@ -141,6 +149,7 @@ def exercise(seed, clients, rounds):
             require(len(calls) == i+1 and marker not in json.dumps(calls[-1]), 'cloud approval count or scope')
             server.engine.workflows.close()
             server.engine = Engine(home/'workspace')
+            require(post('upload-many', replay)[1] == dict(ids=[fid], replayed=True), 'import restart replay')
             require(post('submit', intent)[1] == ref, 'restart replay')
             require(post('memory/get', {})[1] == note, 'restart lost context')
             require(marker.encode() not in server.engine.store.db.read_bytes(), 'note found in saved bytes')
@@ -148,6 +157,8 @@ def exercise(seed, clients, rounds):
             code, error = post('submit', dict(query, prompt='late'), (400,))
             require(error.get('code') == 'stale_turn', 'deleted chat resurrected')
             post('delete', dict(kind='file', id=fid))
+            post('upload-many', replay, (400,))
+            require(not post('sync', {})[1]['state']['files'], 'deleted or duplicate file remains')
     return dict(requests=len(total), expected_rejections=total.count(400), clients=clients, rounds=rounds,
                 mocked_cloud_calls=len(calls), p95_ms=round(1000 * sorted(elapsed)[int(.95*len(elapsed))], 2))
 

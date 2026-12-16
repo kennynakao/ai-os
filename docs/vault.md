@@ -4,7 +4,9 @@ Version 0.9 stores the workspace as one authenticated, encrypted file. The Conte
 
 ## Before upgrading
 
-**Upgrading from 0.9.0 to 0.9.1** adds a table of message receipts to the encrypted workspace. A receipt links one send attempt to its saved conversation so a dropped connection can be checked without sending twice. Once 0.9.1 saves the new table, 0.9.0 cannot open that snapshot. Keep the pre-upgrade workspace, lock file and matching key in a protected backup. To roll back, restore the complete backup separately. Changes made after the backup will only be in the newer workspace.
+Version 0.9.1 added message receipts to the encrypted workspace. A receipt links a send attempt to its saved conversation. Version 0.9.2 adds upload receipts when you first import or save a file through the updated client. Each receipt contains a random request ID, a digest of the selection, the resulting file IDs and a timestamp. It contains no extra copy of the text or filenames. A new upload removes receipts older than seven days.
+
+**Back up before upgrading.** Version 0.9.0 cannot open snapshots containing message receipts. Version 0.9.1 cannot open snapshots containing upload receipts. Keep the pre-upgrade workspace, lock file and matching key together in a protected backup. To roll back, restore that backup separately. Changes since the backup remain in the newer workspace.
 
 Stop the old app or shut down the VM. Keep a protected backup. For an existing Linux guest, back up the stopped VM disk. For a direct Mac workspace, back up the closed data directory including any SQLite sidecar files. Earlier backups can still contain plaintext.
 

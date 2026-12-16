@@ -218,12 +218,28 @@ function showActions(files, text, preferred, newChat) {
     locked = true;
     form.inert = true;
     const prevent = event => event.preventDefault();
+    // Keep the form (and its edits) open until the import is settled, including
+    // against a backdrop click, so an unconfirmed import can be retried as is.
+    const holdBackdrop = event => { if (event.target === $('modal')) event.stopPropagation(); };
     $('modal').addEventListener('cancel', prevent);
+    document.addEventListener('click', holdBackdrop, true);
+    let imported = !draft.imports.length;
     try {
       if (draft.imports.length) {
-        const {ids} = await api('upload-many', {items: draft.imports});
-        draft.existing.push(...ids);
+        let result;
+        try {
+          // The same unchanged import reuses its request_id after a lost reply.
+          result = await sendUpload('upload-many', {items: draft.imports});
+        } catch (error) {
+          if (!error.uncertain) throw error;
+          throw Object.assign(new Error('No confirmation received. The copies may already be saved. ' +
+            'Press Import & draft again to finish without making duplicates.'), {uncertain: true});
+        }
+        draft.imports = [];
+        imported = true;
+        draft.existing.push(...result.ids.filter(id => !draft.existing.includes(id)));
       }
+      document.removeEventListener('click', holdBackdrop, true);
       if (target !== chat) turns = [];
       chat = target;
       view = 'chat';
@@ -241,9 +257,11 @@ function showActions(files, text, preferred, newChat) {
       $('prompt').setSelectionRange(0, 0);
       $('prompt').scrollTop = 0;
     } catch (error) {
-      if ($('modal').open) note.textContent = error.message;
-      else toast('Draft saved in this tab. Reconnect to load its attachments.');
+      if ($('modal').open && form.isConnected) note.textContent = error.message;
+      // Before a confirmed import nothing was drafted; say what failed.
+      else toast(imported ? 'Draft saved in this tab. Reconnect to load its attachments.' : error.message);
     } finally {
+      document.removeEventListener('click', holdBackdrop, true);
       $('modal').removeEventListener('cancel', prevent);
       form.inert = false;
       locked = false;
@@ -297,18 +315,38 @@ function saveAnswer(id) {
   $('export-answer').onclick = () => {
     if (valid()) downloadText(filename(), body.value);
   };
+  const say = text => {
+    if (form.isConnected && $('modal').open && $('save-note')) $('save-note').textContent = text;
+    else toast(text);
+  };
   form.onsubmit = async event => {
     event.preventDefault();
     if (!valid() || form.inert) return;
     form.inert = true;
     try {
-      const result = await api('upload', {name:filename(), content:body.value});
-      await refresh();
-      if (form.isConnected && $('modal').open) await inspect(result.id);
-      else toast('Copy saved to Data map.');
-    } catch (err) {
-      if (form.isConnected && $('save-note')) $('save-note').textContent = err.message;
-      else fail(err);
+      let result;
+      try {
+        // An unchanged retry after a lost reply reuses the request_id. Edited text is a new copy.
+        result = await sendUpload('upload', {name:filename(), content:body.value});
+      } catch (err) {
+        say(err.uncertain
+          ? 'No confirmation received. The copy may already be saved. Press Save again to finish without making a duplicate.'
+          : err.message || 'Could not save the copy.');
+        return;
+      }
+      const saved = result.replayed ? 'This copy was already saved to Data map.' : 'Copy saved to Data map.';
+      // The save is confirmed. A failed reload must not invite a duplicate retry.
+      try {
+        await refresh();
+      } catch {
+        say(saved + ' The file list will update when the workspace reconnects. Save again only to keep another copy.');
+        return;
+      }
+      if (form.isConnected && $('modal').open) await inspect(result.id).catch(() => {
+        if ($('modal').open) close();
+        toast(saved);
+      });
+      else toast(saved);
     } finally {
       form.inert = false;
     }

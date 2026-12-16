@@ -744,14 +744,28 @@ class Engine:
         if action.startswith("workflow/"):
             return self.workflows.change(action[9:], body)
         if action in ("upload", "upload-many"):
+            replayed = False
             with self.lock:
-                if action == "upload-many":
+                if "request_id" in body or "replay_only" in body:
+                    # A retry after a lost response returns the original import.
+                    # The files, their receipt and nothing else commit together.
+                    identity = checked(body.get("request_id"))
+                    items = (body.get("items") if action == "upload-many"
+                             else [{"name": body.get("name"), "content": body.get("content")}])
+                    ids, replayed = self.store.receipted_upload(
+                        action, items, identity, replay_only=body.get("replay_only", False))
+                elif action == "upload-many":
                     ids = self.store.upload_many(body.get("items"))
                 else:
                     ids = [self.store.upload(body.get("name"), body.get("content"))]
-            for fid in ids:
-                self.workflows.imported(fid)
-            return {"ids": ids} if action == "upload-many" else {"id": ids[0]}
+            if not replayed:
+                # Hooks fire once, for the request that actually imported the files.
+                for fid in ids:
+                    self.workflows.imported(fid)
+            result = {"ids": ids} if action == "upload-many" else {"id": ids[0]}
+            if replayed:
+                result["replayed"] = True
+            return result
         if action == "sync":
             return self.sync(body)
         if action == "submission-status":

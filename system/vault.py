@@ -24,7 +24,10 @@ MAGIC = b"AIOS-PQ\x01"
 SQLITE = b"SQLite format 3\0"
 HEADER = len(MAGIC) + 16 + 1088 + 12
 TABLES = ("files", "prefs", "chat_prefs", "jobs", "submissions", "events", "local_runs",
-          "workspace_context", "workflows", "workflow_runs")
+          "workspace_context", "workflows", "workflow_runs", "upload_receipts")
+# Added after release. Left out of a snapshot while empty, so a workspace that
+# never stored an upload receipt still opens in the previous version.
+OPTIONAL = ("upload_receipts",)
 
 
 class VaultError(RuntimeError):
@@ -147,7 +150,10 @@ def _dump(db):
         if table not in actual:
             continue
         cur = db.execute(f'SELECT rowid,* FROM "{table}" ORDER BY rowid')
-        state[table] = [[c[0] for c in cur.description[1:]], [tuple(row) for row in cur]]
+        names, rows = [c[0] for c in cur.description[1:]], [tuple(row) for row in cur]
+        if table in OPTIONAL and not rows:
+            continue
+        state[table] = [names, rows]
     return json.dumps(state, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 

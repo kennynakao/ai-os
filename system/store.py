@@ -1,7 +1,10 @@
 """Private, on-device workspace. The activity log never duplicates file contents."""
 
 import contextlib
+import hashlib
+import hmac
 import json
+import re
 import threading
 import time
 import uuid
@@ -44,7 +47,16 @@ CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY, rule TEXT);
 CREATE TABLE IF NOT EXISTS workflow_runs(
     id TEXT PRIMARY KEY, workflow_id TEXT, name TEXT, status TEXT,
     step INTEGER, created REAL, source TEXT, message TEXT, file_id TEXT);
+CREATE TABLE IF NOT EXISTS upload_receipts(
+    request_id TEXT PRIMARY KEY, digest TEXT NOT NULL, ids TEXT NOT NULL,
+    created REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS upload_receipt_age ON upload_receipts(created);
 """
+
+# Keep one week of receipts. An older retry must only look up its receipt,
+# never create a file when the receipt is missing.
+RECEIPT_TTL = 7 * 24 * 3600
+UPLOAD_KINDS = ("upload", "upload-many")
 
 
 def uid():
@@ -146,8 +158,9 @@ class Store:
     def upload(self, name, content):
         return self.upload_many([{"name": name, "content": content}])[0]
 
-    def upload_many(self, items):
-        """Validate a whole selection before publishing any saved copies."""
+    @staticmethod
+    def _upload_rows(items):
+        """Validate a whole selection. Return new file rows, nothing saved yet."""
         if not isinstance(items, list) or not 1 <= len(items) <= 4:
             raise ValueError("Choose one to four text files.")
         rows = []
@@ -157,9 +170,77 @@ class Store:
             name, content = item.get("name"), item.get("content")
             size = validate_upload(name, content)
             rows.append((uid(), name, size, content, time.time()))
+        return rows
+
+    def upload_many(self, items):
+        """Validate a whole selection before publishing any saved copies."""
+        return self.receipted_upload("upload-many", items)[0]
+
+    @staticmethod
+    def upload_digest(kind, request_id, rows):
+        """Ordered binding of endpoint, request ID, names and contents.
+
+        Only this one-way digest is kept in a receipt, never names or text.
+        The request ID is a per-request salt, so equal uploads under different
+        IDs do not produce comparable receipts.
+        """
+        h = hashlib.sha256()
+        h.update(json.dumps(["aios-upload-receipt-v1", kind, request_id, len(rows)]).encode())
+        for row in rows:
+            for part in (row[1], row[3]):
+                data = part.encode()
+                # Length-prefix each field so boundaries cannot shift between them.
+                h.update(len(data).to_bytes(8, "big"))
+                h.update(data)
+        return h.hexdigest()
+
+    def receipted_upload(self, kind, items, request_id=None, *, replay_only=False):
+        """Import files, optionally bound to a retry receipt.
+
+        Return (ids, replayed). With a request_id, an exact retry returns the
+        original ids without writing anything. A different selection or endpoint
+        under the same ID is refused, as is a retry whose earlier files have
+        since been deleted: deleted files are never recreated.
+        """
+        if type(replay_only) is not bool or (replay_only and request_id is None):
+            raise ValueError("Invalid upload retry.")
+        if kind not in UPLOAD_KINDS:
+            raise ValueError("Unknown request.")
+        rows = self._upload_rows(items)
+        if request_id is None:
+            with self.connect() as db:
+                db.executemany("INSERT INTO files VALUES(?,?,?,?,?)", rows)
+            return [row[0] for row in rows], False
+        if not isinstance(request_id, str) or not re.fullmatch("[0-9a-f]{32}", request_id):
+            raise ValueError("Invalid identifier.")
+        digest = self.upload_digest(kind, request_id, rows)
+        # One vault transaction holds the workspace lock from lookup to publication,
+        # so concurrent retries in this or another process see each other's receipt.
         with self.connect() as db:
+            saved = db.execute(
+                "SELECT digest, ids FROM upload_receipts WHERE request_id=?", (request_id,)
+            ).fetchone()
+            if saved is not None:
+                if not hmac.compare_digest(saved["digest"], digest):
+                    raise ValueError("This request ID belongs to a different upload.")
+                ids = json.loads(saved["ids"])
+                marks = ",".join("?" for _ in ids)
+                found = {r[0] for r in db.execute(
+                    f"SELECT id FROM files WHERE id IN ({marks})", ids)}
+                if found != set(ids):
+                    raise ValueError(
+                        "A file from this upload was deleted. Upload it again as a new request."
+                    )
+                return ids, True
+            if replay_only:
+                raise ValueError("No upload receipt found. Check Data map before saving a new copy.")
+            now = time.time()
+            db.execute("DELETE FROM upload_receipts WHERE created < ?", (now - RECEIPT_TTL,))
             db.executemany("INSERT INTO files VALUES(?,?,?,?,?)", rows)
-        return [row[0] for row in rows]
+            ids = [row[0] for row in rows]
+            db.execute("INSERT INTO upload_receipts VALUES(?,?,?,?)",
+                       (request_id, digest, json.dumps(ids), now))
+        return ids, False
 
     def search(self, query):
         with self.connect() as db:

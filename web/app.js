@@ -681,6 +681,65 @@ async function approve(id) {
   await api('approve', { id, digest: granted.digest });
   return true;
 }
+// Uploads whose outcome is unknown, keyed by a fingerprint of the exact
+// endpoint and payload. Sending the same payload again reuses its request_id,
+// so the server replays the first result instead of saving another copy. An
+// edited payload gets a new ID. A confirmed or rejected upload forgets its ID,
+// so a deliberate later save is a new copy. Only short fingerprints are held,
+// never file contents, and nothing is written to browser storage.
+const uploadOps = new Map();
+const uploadOpLimit = 16;
+function uploadPrint(path, body) {
+  const text = path + '\n' + JSON.stringify(body);
+  let a = 0x811c9dc5, b = 0x9747b28c ^ text.length;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x5bd1e995);
+    b ^= b >>> 15;
+  }
+  return text.length + ':' + (a >>> 0).toString(16) + ':' + (b >>> 0).toString(16);
+}
+async function sendUpload(path, body) {
+  const print = uploadPrint(path, body);
+  // A missing receipt after a long disconnect must not silently create
+  // another copy or run an import workflow again.
+  const replay_only = uploadOps.has(print);
+  const request_id = uploadOps.get(print) || operationId();
+  uploadOps.delete(print);
+  uploadOps.set(print, request_id);
+  while (uploadOps.size > uploadOpLimit) uploadOps.delete(uploadOps.keys().next().value);
+  let result;
+  try {
+    result = await api(path, { ...body, request_id, replay_only });
+    const ids = path === 'upload' ? [result?.id] : result?.ids;
+    const count = path === 'upload' ? 1 : body.items.length;
+    if (!Array.isArray(ids) || ids.length !== count || new Set(ids).size !== count ||
+        !ids.every(id => typeof id === 'string' && /^[0-9a-f]{32}$/.test(id))) {
+      throw failure('No confirmation received.', true);
+    }
+  } catch (err) {
+    if (!err.uncertain && uploadOps.get(print) === request_id) uploadOps.delete(print);
+    throw err;
+  }
+  if (uploadOps.get(print) === request_id) uploadOps.delete(print);
+  return result;
+}
+async function readTextFiles(list) {
+  const items = [];
+  for (const file of list) {
+    if (file.size > 250000) throw Error('Choose text files up to 250 KB each.');
+    let content;
+    try {
+      content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    } catch {
+      throw Error(file.name + ' could not be read as UTF-8 text.');
+    }
+    if (!content.trim() || content.includes('\0')) throw Error('Pick a non-empty text file.');
+    items.push({ name: file.name, content });
+  }
+  return items;
+}
 async function upload(list, use) {
   if (!list.length || importing) return;
   if (list.length + (use ? attached.length : 0) > 4) throw Error('Attach up to four files.');
@@ -690,25 +749,28 @@ async function upload(list, use) {
   importing = true;
   if (view === 'chat') updateComposer();
   try {
-    const items = [];
-    for (const file of list) {
-      if (file.size > 250000) throw Error('Choose text files up to 250 KB each.');
-      let content;
-      try {
-        content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-      } catch {
-        throw Error(file.name + ' could not be read as UTF-8 text.');
-      }
-      if (!content.trim() || content.includes('\0')) throw Error('Pick a non-empty text file.');
-      items.push({ name: file.name, content });
+    let result;
+    try {
+      // File contents live only for this request.
+      result = await sendUpload('upload-many', { items: await readTextFiles(list) });
+    } catch (err) {
+      if (!err.uncertain) throw err;
+      throw failure('No confirmation received. The files may already be imported. ' +
+        'Import the same files again to finish without making duplicates.', true, err.status);
     }
-    const result = await api('upload-many', {items});
     const current = () => chat === target && attached === sources && ticket === navigation;
-    if (use && current() && attached.length + result.ids.length <= 4) {
-      attached.push(...result.ids);
+    const fresh = result.ids.filter((id, i) => !attached.includes(id) && result.ids.indexOf(id) === i);
+    if (use && current() && attached.length + fresh.length <= 4) {
+      attached.push(...fresh);
       saveDraft();
     } else if (use) toast('Files imported. Attach them from the data map.');
-    await refresh();
+    // The import is confirmed. A failed reload must not look like a failed import.
+    try {
+      await refresh();
+    } catch {
+      toast('Files imported. The file list will update when the workspace reconnects.');
+      return;
+    }
     if (use && view === 'chat' && current()) $('prompt').focus();
   } finally {
     importing = false;
