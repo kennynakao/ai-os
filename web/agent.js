@@ -74,6 +74,7 @@
           <label for="agent-goal">What would you like to do?</label>
           <textarea id="agent-goal" rows="3" maxlength="900" placeholder="Find my meeting notes in the agent folder and summarize them."></textarea>
           <small>Review each step before it runs.</small>
+          <small id="agent-offline-hint" hidden></small>
           <div class="line"><span class="spacer"></span>
             <button id="agent-plan" type="submit" class="primary">Propose step</button></div>
           <div id="agent-last" class="line" hidden>
@@ -112,7 +113,18 @@
     const cancel = field('cancel'), refresh = field('refresh');
     const trashOpen = field('trash-open'), undo = field('undo'), lastUndo = field('last-undo');
     let turn = null, last = null, busy = false, stale = false, timer;
+    // Reserved no-model mode from the server. Absent on older servers, so never offered there.
+    let offline = null, picked = '', choices = 0, polling = false;
     const current = () => dialog.open && panel.isConnected;
+
+    function offlineHint() {
+      const on = !!offline && model.value === offline.id;
+      field('offline-hint').hidden = !on;
+      field('offline-hint').textContent = on
+        ? offline.hint + ' Only exact requests work, for example: ' +
+          offline.examples.map(e => '“' + e + '”').join(', ') + '. Summaries and other requests need a model.'
+        : '';
+    }
 
     function renderTrash(entries) {
       const list = field('trash-list');
@@ -154,8 +166,9 @@
       const blocked = busy || stale;
       undo.disabled = blocked || !turn?.undo;
       lastUndo.disabled = blocked || !!turn || !last?.undo;
-      model.disabled = blocked || !model.value;
-      goal.disabled = busy;
+      model.disabled = blocked || !choices;
+      // A setup poll can finish while the user is composing a goal.
+      goal.disabled = busy && !polling;
       plan.disabled = blocked || !!turn || !model.value || !goal.value.trim();
       cancel.disabled = blocked || !turn;
       allow.disabled = blocked || turn?.phase !== 'review' || !turn.id || !turn.tool || !turn.arguments;
@@ -190,25 +203,46 @@
       field('turn').hidden = !turn;
       const output = field('result');
       output.replaceChildren();
+      offline = data.offline && typeof data.offline.id === 'string' ? data.offline : null;
+      const waiting = ['downloading', 'checking'].includes(setup.state) ||
+        (!models.length && setup.state === 'external');
       if (!turn) {
-        const selection = models.includes(model.value) ? model.value : data.model;
+        // Remember an explicit selection or the model this draft was
+        // composed for, even if a later status omits it. Never substitute
+        // another model or mode without an explicit choice.
+        const before = model.value;
+        const wanted = picked || (goal.value.trim() ? before : '');
+        const unavailable = wanted && wanted !== offline?.id && !models.includes(wanted);
+        if (unavailable) picked = wanted;
+        const fallback = models.includes(data.model) ? data.model : models[0];
+        const selection = unavailable ? '' : wanted || (models.includes(before) && before)
+          || fallback || (offline && !waiting ? offline.id : '');
         model.replaceChildren();
         for (const name of models) {
           const option = document.createElement('option');
           option.textContent = option.value = name;
           model.append(option);
         }
-        if (!models.length) {
+        if (!models.length || unavailable) {
           const option = document.createElement('option');
-          option.textContent = 'No local models installed';
+          option.textContent = unavailable ? 'Selection unavailable · choose again' : 'No local models installed';
+          option.disabled = true;
           option.value = '';
           model.append(option);
         }
-        model.value = models.includes(selection) ? selection : models[0] || '';
-        field('status').textContent = models.length ? 'Ready to plan' : 'Waiting for a local model';
-        if (['downloading', 'checking'].includes(setup.state) || (!models.length && setup.state === 'external')) {
-          timer = setTimeout(() => request('status'), 3000);
+        if (offline) {
+          const option = document.createElement('option');
+          option.textContent = offline.label;
+          option.value = offline.id;
+          model.append(option);
         }
+        choices = models.length + (offline ? 1 : 0);
+        model.value = selection;
+        offlineHint();
+        field('status').textContent = unavailable ? 'Selection unavailable · choose again'
+          : offline && model.value === offline.id ? 'File actions only · no model'
+          : models.length ? 'Ready to plan' : 'Waiting for a local model';
+        if (waiting) timer = setTimeout(() => request('status'), 3000);
         return;
       }
 
@@ -217,7 +251,8 @@
       const label = {review: 'Review step ', result: 'Result of step '};
       if (!['review', 'result', 'done'].includes(phase)) throw new Error('Unknown agent state.');
       field('status').textContent = done ? outcomes[turn.outcome] || 'Finished' : label[phase] + step;
-      field('context').textContent = turn.model + ' · ' + turn.goal;
+      field('context').textContent = (offline && turn.model === offline.id ? offline.label : turn.model) +
+        ' · ' + turn.goal;
       field('answer').textContent = turn.answer || '';
       field('action').hidden = done;
       field('tool').textContent = tool || '';
@@ -250,7 +285,10 @@
         }
       }
       field('note').textContent = review ? 'Check the tool and its arguments. Allow runs this step once.'
-        : done ? '' : 'Next step asks the model for a proposal. You’ll review it before it runs.';
+        : done ? ''
+        : turn.routed && turn.routed !== 'summarize'
+          ? 'Next step proposes the next fixed file action from your request. You’ll review it before it runs.'
+        : 'Next step asks the model for a proposal. You’ll review it before it runs.';
       if (review && change && change.deleted_lines > 0) {
         field('note').textContent = 'This step deletes ' + change.deleted_lines +
           ' lines. Check the diff. A backup is kept and Undo is offered after it runs.';
@@ -283,28 +321,40 @@
       if (!current() || busy || (stale && !['status', 'trash'].includes(action))) return;
       clearTimeout(timer);
       busy = true;
+      polling = action === 'status';
       controls();
       field('status').textContent = messages[action];
       field('error').textContent = '';
       try {
         const data = await api('agent/' + action, body);
         if (!current()) return;
-        if (action === 'cancel') goal.value = '';
+        // A status refresh can show another device's active turn. Closing
+        // that turn must not discard an unsent draft composed in this tab.
+        if (action === 'plan' && data.turn) goal.value = '';
         show(data);
         stale = false;
       } catch (err) {
         if (!current()) return;
-        // A failed response may follow a successful execution. Never replay it.
-        stale = true;
-        field('status').textContent = 'Refresh to check the current step';
+        // A rejected proposal cannot have run a tool. Let the operator
+        // correct an unsupported file-only request without reloading the form.
+        // Uncertain responses and any tool action still require a refresh.
+        stale = !(action === 'plan' && err.status === 400 && err.uncertain === false);
+        field('status').textContent = stale ? 'Refresh to check the current step' : 'Review the request';
         field('error').textContent = err.message;
       } finally {
-        busy = false;
+        busy = polling = false;
         if (current()) controls();
       }
     }
 
     form.addEventListener('input', controls);
+    model.addEventListener('change', () => {
+      picked = model.value;
+      offlineHint();
+      field('status').textContent = model.value === offline?.id ? 'File actions only · no model'
+        : model.value ? 'Ready to plan' : 'Waiting for a local model';
+      controls();
+    });
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (!plan.disabled) request('plan', {goal: goal.value.trim(), model: model.value});

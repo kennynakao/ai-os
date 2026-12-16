@@ -38,6 +38,17 @@ ROUTES = [
     ("mkdir", re.compile(_MKDIR, re.I)),
 ]
 
+# Reserved mode, never a model name: "@" cannot start a provider library name.
+# It runs only fixed routes that need no model. Each step still needs approval.
+OFFLINE = "@files-only"
+OFFLINE_KINDS = ("read", "rename", "copy", "copy_into", "folder_copy", "mkdir")
+OFFLINE_INFO = dict(
+    id=OFFLINE, label="File actions only (no model)",
+    hint="Runs fixed file steps without a model. You still allow each step.",
+    examples=["Read notes.txt", "Rename notes.txt to done.txt", "Copy notes.txt to copy.txt",
+              "Copy notes.txt into archive", "Create a folder called archive",
+              "Create a folder called archive and copy notes.txt into it"])
+
 
 def _object(**fields):
     return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
@@ -466,9 +477,13 @@ class LocalAgent:
             setup = dict(setup, **helper_setup.stale_status(online))
         return dict(model=default if default in names else next(iter(names), ""), models=names,
                     root=str(self.root), desktop=desktop_actions.available(),
-                    browser=self._browser(), setup=setup, turn=deepcopy(self.turn), last=deepcopy(self.last))
+                    browser=self._browser(), setup=setup, turn=deepcopy(self.turn), last=deepcopy(self.last),
+                    offline=deepcopy(OFFLINE_INFO))
 
     def _infer(self, model, instruction, schema):
+        if model == OFFLINE:
+            # Defense in depth: this mode must never reach a model, whatever the route.
+            raise ValueError("File actions only cannot use a model. Choose a local model for this request.")
         output = self.engine.workflows._infer(model, instruction, "", self.stop, schema=schema)
         try:
             answer = json.loads(output)
@@ -666,11 +681,23 @@ class LocalAgent:
                 if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 900 or "\0" in goal:
                     raise ValueError("Describe a task in 1 to 900 characters.")
                 goal.encode("utf-8")
-                status = self._status()
-                if not isinstance(model, str) or model not in status["models"]:
-                    raise ValueError("Choose an installed local model. Remote routes are disabled.")
-                self.tools = mcp_server.Tools(self.root, write=True, browser=status["browser"],
-                                              desktop=status["desktop"], workspace=self.engine.store.home,
+                if model == OFFLINE:
+                    # Explicit operator choice. Decide before any tool exists or runs.
+                    route = _route(goal.strip())
+                    if route is None or route["kind"] not in OFFLINE_KINDS:
+                        raise ValueError(
+                            ("A summary needs a local model. " if route else "")
+                            + "File actions only accepts exact file requests such as "
+                            + ", ".join("“" + e + "”" for e in OFFLINE_INFO["examples"][:4])
+                            + ". Choose a local model for anything else.")
+                    browser = desktop = False
+                else:
+                    status = self._status()
+                    if not isinstance(model, str) or model not in status["models"]:
+                        raise ValueError("Choose an installed local model. Remote routes are disabled.")
+                    browser, desktop = status["browser"], status["desktop"]
+                self.tools = mcp_server.Tools(self.root, write=True, browser=browser,
+                                              desktop=desktop, workspace=self.engine.store.home,
                                               headless=sys.platform == "linux" and not os.getenv("DISPLAY"))
                 try:
                     self.route = _route(goal.strip())
