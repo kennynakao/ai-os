@@ -1,0 +1,121 @@
+#workflow-link.wf-pending span::after {
+  content: ''; position:absolute; right:5px; top:5px; width:7px; height:7px;
+  border:2px solid var(--panel); border-radius:50%; background:var(--warm);
+}
+.wf-page { max-width:1060px; padding:18px 0 26px; font-size:14px }
+.wf-page .svg, .wf-dialog .svg { width:17px; height:17px; flex:none }
+.wf-top, .wf-bar, .wf-switch, .wf-foot, .wf-foot label, .wf-tools, .wf-pair {
+  display:flex; align-items:center; gap:8px; min-width:0;
+}
+.wf-top { margin-bottom:20px }
+.wf-top button, .wf-foot button { font-size:13px; font-weight:600; min-height:37px }
+.wf-body { display:grid; grid-template-columns: minmax(190px,23%) minmax(0,1fr); gap:24px }
+.wf-menu { max-height:calc(100dvh - 180px); overflow:auto }
+.wf-menu h3, .wf-fields > small:first-child {
+  color:var(--dim); font-size:11px; font-weight:650; letter-spacing:.075em; text-transform:uppercase;
+}
+.wf-menu h3 { margin:16px 10px 8px }
+.wf-menu h3:first-child { margin-top:9px }
+.wf-menu button { width:100%; color:#c5c5c5; font-size:13px; padding:12px 10px }
+.wf-menu button.wf-current { background:var(--pale); color:white }
+.wf-menu .svg { color:var(--dim) }
+.wf-current .svg { color:var(--warm) }
+.wf-menu i { width:6px; height:6px; border-radius:50%; flex:none; margin-left:auto; background:#a2e1c8 }
+#wf-picker { display:none }
+#wf-editor { border:1px solid #ffffff21; border-radius:18px; overflow:hidden; background:#272727; min-width:0 }
+.wf-bar, .wf-foot { padding:12px 17px; justify-content:space-between }
+.wf-bar input[type=text] {
+  padding:4px 6px; background:transparent; font-size:19px; font-weight:620; letter-spacing:-.03em; margin-left:-6px;
+}
+.wf-bar input:hover, .wf-bar input:focus { background:var(--wash) }
+.wf-switch { background:#191919; padding:3px; border-radius:10px; gap:0 }
+.wf-switch button { padding:5px 10px; font-size:12px; gap:6px; min-height:28px; color:var(--dim); border-radius:7px }
+.wf-switch .wf-on { color:var(--ink); background:#414141; box-shadow:0 1px 3px #0004 }
+.wf-canvas {
+  background: radial-gradient(#ffffff13 1px, transparent 1.2px) center/17px 17px #1b1b1b;
+  padding:20px 7%; border-block:1px solid var(--line);
+}
+.wf-stack { max-width:570px; margin:auto }
+.wf-node {
+  display:flex; gap:15px; align-items:center; padding:11px 14px; min-height:75px; position:relative;
+  background:#2a2a2a; border:1px solid #ffffff20; border-radius:14px; box-shadow:0 4px 8px #0002;
+}
+.wf-node:not(:last-child) { margin-bottom:22px }
+.wf-node:not(:last-child)::after, .wf-node:not(:last-child)::before {
+  content:''; position:absolute; top:100%; height:22px; left:50%; border-left:1.5px solid #939393;
+}
+.wf-node:not(:last-child)::before {
+  top:calc(100% + 11px); width:6px; height:6px; transform:translateX(-43%) rotate(-45deg); border-bottom:1.5px solid #939393;
+}
+.wf-glyph {
+  display:grid; place-items:center; width:39px; height:39px; flex:none;
+  color:var(--warm); background:#92bdf21a; border-radius:11px;
+}
+.wf-glyph .svg { width:22px; height:22px }
+.wf-model .wf-glyph { color:#c5b4ff; background:#b19aff1c }
+.wf-save .wf-glyph { color:#9bdfc1; background:#8ce7bb18 }
+.wf-desktop .wf-glyph { color:#a7dfe9; background:#a7dfe91a }
+.wf-fields { flex:1; min-width:0 }
+.wf-fields small { display:block; margin-bottom:3px }
+.wf-fields .wf-path { color:var(--dim); margin:3px 0 0; overflow-wrap:anywhere }
+.wf-pair select, .wf-pair input[type=text] {
+  padding:6px 8px; border:1px solid #ffffff10; background:#212121; border-radius:7px;
+  min-width:30px; font-size:13px; flex:1; text-overflow:ellipsis;
+}
+.wf-pair select:first-child {
+  padding-left:0; background:none; border-color:transparent; font-size:16px;
+  font-weight:650; letter-spacing:-.02em; margin-left:-4px; flex:0 1 195px;
+}
+.wf-pair select:first-child:hover { background:#383838 }
+.wf-pair option { background:var(--paper) }
+.wf-tools { gap:0; align-self:center }
+.wf-tools button { min-height:28px; color:var(--dim); padding:6px }
+.wf-tools .svg { width:15px; height:15px }
+.wf-down .svg { transform:rotate(180deg) }
+#wf-add { display:flex; margin:auto; background:#2c2c2c; font-size:13px; padding:8px 13px; border-radius:20px }
+#wf-add:hover { background:#393939 }
+.wf-foot { flex-wrap:wrap; font-size:13px }
+.wf-foot input[type=checkbox] { margin:0; width:16px; height:16px }
+.wf-foot label { cursor:pointer }
+.wf-fields textarea, .wf-dialog textarea, #wf-json { background:#1b1b1b; border-radius:9px; padding:10px 12px; font-size:14px; margin-top:7px }
+#wf-json { min-height:380px; border-radius:0; margin:0; font:13px/1.55 ui-monospace,monospace; padding:18px 22px; resize:vertical; max-height:none }
+#wf-editor textarea:focus, .wf-dialog textarea:focus { outline:1px solid var(--dim); outline-offset:-1px }
+#wf-editor > p { padding:10px 16px 0; font-size:13px }
+.wf-dialog p { font-size:14px; margin:8px 0; overflow-wrap:anywhere }
+.wf-dialog select { width:100%; font-size:14px; margin-top:7px }
+.wf-dialog .buttons { flex-wrap:wrap }
+.wf-dialog [role=alert] { color:#ffbaba }
+.wf-run { padding:14px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
+.wf-run .line { flex-wrap:wrap }
+.wf-run small { color:var(--dim) }
+.wf-run pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto }
+.wf-run button { margin-right:6px; margin-top:4px }
+.wf-run bdi { display:block; unicode-bidi:isolate; margin:8px 0; font-family:monospace }
+@media (max-width:960px) {
+  .wf-body { grid-template-columns:minmax(0,1fr); gap:10px }
+  .wf-menu { display:none }
+  #wf-picker { display:block; width:100%; font-size:14px }
+  .wf-top { margin-bottom:12px; flex-wrap:wrap }
+  .wf-canvas { padding:17px 4% }
+}
+@media (max-width:665px) {
+  .wf-top h1 { flex:1; font-size:24px }
+  .wf-top .spacer { display:none }
+  #wf-draft { order:5; width:100%; justify-content:center }
+  .wf-bar, .wf-foot { padding:10px; gap:5px }
+  .wf-bar input[type=text] { font-size:16px }
+  .wf-switch button { padding:6px }
+  .wf-switch .svg { display:none }
+  .wf-canvas { padding:12px 9px }
+  .wf-node { gap:7px; padding:10px }
+  .wf-glyph { width:28px; height:28px; align-self:flex-start }
+  .wf-glyph .svg { width:17px; height:17px }
+  .wf-fields > small:first-child { margin-top:5px }
+  .wf-pair { flex-direction:column; align-items:stretch; gap:2px }
+  .wf-pair select:first-child, .wf-pair select, .wf-pair input[type=text] { width:100%; flex:auto }
+  .wf-tools { flex-direction:column }
+  #wf-save { margin-left:auto }
+}
+@media (max-height:670px) {
+  #side { overflow-y:auto; overflow-x:hidden }
+}

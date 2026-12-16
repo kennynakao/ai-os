@@ -9,10 +9,14 @@
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/inspector.css" />
     <link rel="stylesheet" href="/actions.css" />
+    <link rel="stylesheet" href="/workflows.css" />
+    <link rel="stylesheet" href="/memory.css" />
     <script src="/app.js" defer></script>
     <script src="/workspace.js" defer></script>
     <script src="/inspector.js" defer></script>
     <script src="/actions.js" defer></script>
+    <script src="/workflows.js" defer></script>
+    <script src="/memory.js" defer></script>
   </head>
   <body>
     <div id="layout" class="compact">
@@ -44,6 +48,7 @@
           >
             <span data-icon="pulse"></span>
           </button>
+          <button data-act="tab" data-id="workflows" id="workflow-link" aria-label="Workflows"><span data-icon="workflow"></span></button>
           <button data-act="tab" data-id="data" aria-label="Data map"><span data-icon="data"></span></button>
         </nav>
         <div class="spacer"></div>
@@ -106,7 +111,7 @@
           <form id="ask">
             <div class="attachments" id="attached"></div>
             <textarea
-              id="prompt" aria-describedby="harness-note"
+              id="prompt" autocomplete="off" spellcheck="false" aria-describedby="harness-note"
               maxlength="6000"
               rows="2"
               placeholder="Ask anything…"

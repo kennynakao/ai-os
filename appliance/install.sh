@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 [[ $EUID == 0 ]] || { echo 'Run sudo bash appliance/install.sh on the Pi.' >&2; exit 1; }
 [[ -d /run/systemd/system ]] || { echo "Requires a running systemd host." >&2; exit 1; }
 python3 -I -c 'import sys, sqlite3, venv; assert sys.version_info >= (3,9)'
+# Do not replace a working install if the host has no ML-KEM support.
+python3 -I -B -c 'import sys; sys.path.insert(0, "."); from system import pqcrypto as p; k=p.generate(); c,s=p.encapsulate(k); assert p.decapsulate(k,c)==s'
 dest=/opt/ai-os
 if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest/system/__main__.py" ) ]]; then
     echo 'Existing directory is not an AI OS install. Stopping.' >&2

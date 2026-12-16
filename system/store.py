@@ -2,12 +2,45 @@
 
 import contextlib
 import json
-import sqlite3
 import time
 import uuid
 from pathlib import Path
 
+from . import vault
 from .search import find_matches
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS files(
+  id TEXT PRIMARY KEY, name TEXT, size INTEGER, content TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS chat_prefs(
+  chat TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',
+  pinned INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS jobs(
+  id TEXT PRIMARY KEY, chat TEXT, question TEXT, answer TEXT, model TEXT,
+  status TEXT, reason TEXT, created REAL, updated REAL, kind TEXT);
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY, job TEXT REFERENCES jobs(id) ON DELETE CASCADE,
+  action TEXT, label TEXT, asset TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS local_runs(
+  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+  prompt INTEGER, tokens INTEGER, tps REAL, load_s REAL, ttft_s REAL);
+CREATE INDEX IF NOT EXISTS event_job ON events(job);
+CREATE INDEX IF NOT EXISTS event_file ON events(asset);
+CREATE INDEX IF NOT EXISTS recent_jobs ON jobs(created);
+CREATE INDEX IF NOT EXISTS by_chat ON jobs(chat,created);
+CREATE INDEX IF NOT EXISTS chat_updates ON jobs(chat,updated) WHERE kind='chat';
+CREATE TABLE IF NOT EXISTS workspace_context(
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    note TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY, rule TEXT);
+CREATE TABLE IF NOT EXISTS workflow_runs(
+    id TEXT PRIMARY KEY, workflow_id TEXT, name TEXT, status TEXT,
+    step INTEGER, created REAL, source TEXT, message TEXT, file_id TEXT);
+"""
 
 
 def uid():
@@ -38,45 +71,16 @@ class Store:
         # Opaque per-process cursor. A new server invalidates all old views.
         self.revision = uid()
         with self.connect() as db:
-            db.executescript("""
-                PRAGMA journal_mode=WAL;
-                CREATE TABLE IF NOT EXISTS files(
-                  id TEXT PRIMARY KEY, name TEXT, size INTEGER, content TEXT, created REAL);
-                CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY, value TEXT);
-                CREATE TABLE IF NOT EXISTS chat_prefs(
-                  chat TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',
-                  pinned INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS jobs(
-                  id TEXT PRIMARY KEY, chat TEXT, question TEXT, answer TEXT, model TEXT,
-                  status TEXT, reason TEXT, created REAL, updated REAL, kind TEXT);
-                CREATE TABLE IF NOT EXISTS events(
-                  id INTEGER PRIMARY KEY, job TEXT REFERENCES jobs(id) ON DELETE CASCADE,
-                  action TEXT, label TEXT, asset TEXT, created REAL);
-                CREATE TABLE IF NOT EXISTS local_runs(
-                  job TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
-                  prompt INTEGER, tokens INTEGER, tps REAL, load_s REAL, ttft_s REAL);
-                CREATE INDEX IF NOT EXISTS event_job ON events(job);
-                CREATE INDEX IF NOT EXISTS event_file ON events(asset);
-                CREATE INDEX IF NOT EXISTS recent_jobs ON jobs(created);
-                CREATE INDEX IF NOT EXISTS by_chat ON jobs(chat,created);
-                CREATE INDEX IF NOT EXISTS chat_updates ON jobs(chat,updated) WHERE kind='chat';
-                UPDATE jobs SET status='interrupted' WHERE status IN ('running','approval','queued','stopping');
-            """)
+            db.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('running','approval','queued','stopping')")
 
     @contextlib.contextmanager
     def connect(self):
-        con = sqlite3.connect(str(self.db), timeout=6)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA foreign_keys=ON")
-        con.execute("PRAGMA secure_delete=ON")
-        try:
-            with con:
-                yield con
-            # Publish only after a successful commit, including worker events.
-            if con.total_changes:
-                self.revision = uid()
-        finally:
-            con.close()
+        with vault.transaction(self.db, SCHEMA) as con:
+            changes = con.total_changes
+            yield con
+            changed = con.total_changes != changes
+        if changed:
+            self.revision = uid()
 
     @staticmethod
     def _prefs(db):

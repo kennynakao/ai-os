@@ -2,25 +2,15 @@
 
 // A draft belongs to one conversation in this tab. The API sees only submitted messages.
 const draftCache = new Map();
-const draftKey = (id) => 'aios-draft:' + (id || 'new');
+// Keep unsent text in this document only. A reload discards it.
 function saveDraft() {
-  const value = { text: $('prompt').value, files: [...attached], model, harness };
-  draftCache.set(chat, value);
-  try {
-    sessionStorage.setItem(draftKey(chat), JSON.stringify(value));
-  } catch {}
+  draftCache.set(chat, { text: $('prompt').value, files: [...attached], model, harness });
 }
 function discardDraft(id) {
   draftCache.delete(id);
-  try {
-    sessionStorage.removeItem(draftKey(id));
-  } catch {}
 }
 function restoreDraft(id) {
-  let value = draftCache.get(id);
-  try {
-    value ||= JSON.parse(sessionStorage.getItem(draftKey(id)));
-  } catch {}
+  const value = draftCache.get(id);
   $('prompt').value = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
   attached = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
   model = typeof value?.model === 'string' ? value.model : 'auto';
@@ -33,7 +23,7 @@ function fitPrompt() {
   if (box.value) box.style.height = Math.max(48, box.scrollHeight) + 'px';
 }
 function locationView() {
-  const match = location.hash.match(/^#(chat|activity|library|data|host|settings)(?:\/([a-f0-9]{32}))?$/);
+  const match = location.hash.match(/^#(chat|activity|library|workflows|data|host|settings)(?:\/([a-f0-9]{32}))?$/);
   return match ? [match[1], match[1] === 'chat' ? match[2] || '' : undefined] : ['chat', ''];
 }
 function writeLocation(replace = false) {
@@ -108,7 +98,7 @@ async function updateChat(id, change) {
 }
 const quickViews = [
   ['chat','Chat','chat'], ['library','Models & harnesses','library'], ['activity','Activity','pulse'],
-  ['data','Data map','data'], ['settings','Settings','settings'], ['host','Environment','computer'],
+  ['workflows','Workflows','workflow'], ['data','Data map','data'], ['settings','Settings','settings'], ['host','Environment','computer'],
 ];
 const platformKey = /mac|iphone|ipad/i.test(navigator.platform) ? '⌘' : 'Ctrl';
 function quickSearch() {
@@ -123,6 +113,7 @@ function quickResults(query) {
   const groups = [
     ['Actions', [['new','','New chat','plus'],
       ['quick-actions','','Quick actions','magic','summarize explain rewrite next steps notes code debug'],
+      ['wf-draft','','Describe a workflow','magic','hooks automate desktop browser open apps'],
       ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness'],
       ['monitor','','Device Monitor','gauge','speed tokens tps thermal temperature memory ram performance display']]],
     ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph])],

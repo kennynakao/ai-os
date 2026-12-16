@@ -1,5 +1,10 @@
 AI OS    /    Mac and Linux
 
+Encrypted workspace preview 0.9
+Back up your existing data securely before upgrading. The first launch
+of this version migrates saved workspace data. Read docs/vault.md for
+key storage and recovery. The original build cannot read the new format.
+
 Existing VM owners
 Stop the old VM first. Double-click Open Existing VM.command here, then
 select your original trusted AI OS folder. This uses the same Linux disk.

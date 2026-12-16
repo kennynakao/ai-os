@@ -15,6 +15,10 @@ Stop a running guest with Control+C in its launcher and wait for Linux to finish
 
 The installed disk is `.runtime/alpine/workspace.qcow2`. It expands with use up to the virtual disk capacity. The launcher refuses a missing or ambiguous portable disk. The Apple Virtualization experiment expects a raw disk, so use the QEMU launchers for portable installations. Test mode reads the external base and writes to a temporary overlay on the Mac. This leaves the installed guest unchanged. The short-lived control pipes also live on the Mac because exFAT cannot store them. The model service keeps its local identity on the Mac.
 
+## Moving an encrypted workspace
+
+Version 0.9 requires the [matching workspace key](vault.md). Direct Mac chat stores the private key on the Mac by default. Back it up privately before changing computers. In Linux, the database and the key live in different folders inside the same guest disk. Encrypt the drive too.
+
 ## Test new code against an installed portable disk
 
 From an updated Mac checkout with its own installed QEMU, boot assets and browser viewer, point the test launcher at the portable AI OS folder. Choose a trusted disk with its desktop stopped. Keep the drive connected until shutdown.

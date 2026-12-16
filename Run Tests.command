@@ -1,7 +1,10 @@
 #!/bin/sh
-# Use only the installed interpreter and the project's standard library test suite.
+# Use disposable keys for the isolated workspaces in the test suite.
 set -eu
 cd "$(dirname "$0")"
+AIOS_KEY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/aios-test-keys.XXXXXXXX")
+export AIOS_KEY_DIR
+trap 'rm -rf -- "$AIOS_KEY_DIR"' EXIT
 python=python3
 if [ -x .venv/bin/python ]; then python=.venv/bin/python; fi
 "$python" -B -m unittest discover -s tests -q

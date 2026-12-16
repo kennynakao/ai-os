@@ -4,6 +4,18 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
+## Saved context
+
+The 0.9 preview encrypts the saved workspace, including notes, conversations, imported text, events and workflow history. It requires OpenSSL 3.5 or newer with ML-KEM support. The Linux desktop includes it. Direct Mac chat looks for Homebrew OpenSSL 3 or 4. The first start with this version migrates the selected workspace. Stop older sessions and keep a protected backup before upgrading. Read the [key and recovery guide](docs/vault.md). Older versions cannot open a migrated database.
+
+## Context and workflows
+
+Use **Launch-Workspace.command** to run this checkout with a configured Mac VM. Close any other session using its disk first. The launcher opens a folder chooser if the configured VM is missing. This preview adds the following controls to Chat.
+
+- **Context** lets you save, pause or erase a short note for local models. Devices that connect to the same workspace share the note. A separate installation has its own data. See [what each model receives](docs/context.md).
+- **Workflows** lets you connect a trigger to a sequence of steps. Choose **Describe a workflow** or start with a template. Use **Code** to edit its JSON. To try the local helper, ask “When I import a Markdown file, summarize it and save the result as summary.md.” Check the draft, enable **Run automatically**, then save. Import a new Markdown file and look under **Data map** for the summary. See [workflows](docs/workflows.md).
+- To test without a model, choose **Open browser and editor**, save it, then choose **Run**. Review each action in **Runs**. [Desktop controls](docs/desktop-actions-runtime.md) operate within the guest.
+
 ## Mac files in Linux
 
 Use **Open Existing VM.command** for an installed AI OS disk or **Desktop.command** for a fresh one. Drop files from Finder onto the browser desktop. Find copies under **Downloads → From Mac**. For filename search inside the VM, choose **File transfer → Share a folder** and open **Mac Files** in Linux. See the [transfer guide](docs/mac-files.md).
@@ -49,7 +61,7 @@ On another laptop run `python3 companion/aios.py start`. You can use file search
 
 ## Find things quickly
 
-Press **Command+K** on macOS or **Control+K** on Linux to search pages, chats, files, installed models and harness skills. Type at least two characters to search inside saved questions, replies and imported text. Results include the matched passage and open at the relevant turn or file line. This local search checks literal words without a model. It creates no persistent index and can take longer with large archives. The history drawer groups chats by date. Use the three dots beside a title to rename, pin or delete it. Drafts stay in the current tab across page changes and reloads, including the selected model, harness and file references. Closing the tab ends the session subject to browser recovery settings.
+Press **Command+K** on macOS or **Control+K** on Linux to search pages, chats, files, installed models and harness skills. Type at least two characters to search inside saved questions, replies and imported text. Results include the matched passage and open at the relevant turn or file line. This local search checks literal words without a model. It creates no persistent index and can take longer with large archives. The history drawer groups chats by date. Use the three dots beside a title to rename, pin or delete it. Drafts stay in memory while you move between chats in one tab. Reloading or closing the tab clears them.
 
 Open **Settings → Local performance** to see the inference host's available memory estimate, thermal pressure and next local request limits. Choose **Economy** to reduce work or **Prefer experts** to prioritize an installed native mixture-of-experts model when using Auto. The 834 MB Granite 3.1 MoE Q4_K_M is in the library. Each device downloads models separately unless it uses the Mac relay. The [efficiency guide](docs/efficiency.md) covers model sizing, heat management and a reproducible benchmark.
 
@@ -87,7 +99,7 @@ The forwarded workspace opens on [port 8766](http://127.0.0.1:8766/). The Pi vir
 
 Optional paid providers use **OPENAI_API_KEY** or **ANTHROPIC_API_KEY** in the service environment. Set **AIOS_OPENAI_MODEL** or **AIOS_ANTHROPIC_MODEL** to override the model. Restart the service after changes. Keep secrets out of the repository, terminal transcripts and screenshots. Subscription OAuth, automatic paid execution and third-party agent installers are future work.
 
-Use this preview on a trusted single-user device. The service binds to loopback only. The UI checks the Host and Origin and uses a custom request header, but other local processes can still use the API. Use SSH for remote access. Never publish the port. Files and history are in a local SQLite database without application-level encryption. Local-only mode controls model requests. Choosing a download still contacts the model registry.
+Use this preview on a trusted single-user device. The service binds to loopback only. The UI checks the Host and Origin and uses a custom request header, but other local processes can still use the API. Use SSH for remote access. Never publish the port. The workspace runs SQLite in memory and encrypts saved data. Other programs under the same account can access the key. Use disk encryption too. Local-only mode controls model requests. Choosing a download still contacts the model registry.
 
 ## Develop and verify
 

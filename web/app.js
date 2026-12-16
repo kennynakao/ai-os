@@ -1,6 +1,9 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const icons = {
+  workflow: 'M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 5h9a3.5 3.5 0 0 1 0 7H6a3.5 3.5 0 0 0 0 7h9',
+  play: 'M6 4v16l14-8Z',
+  globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20Z',
   magic: 'm4 19 11-11 3 3L7 22zM12 11l3 3M6 2v6M3 5h6M19 2v4M17 4h4M19 15v6M16 18h6',
   list: 'M9 6h12M9 12h12M9 18h12M3 5l1 1 2-2M3 11l1 1 2-2M3 17l1 1 2-2',
   code: 'm7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
@@ -70,6 +73,7 @@ const names = {
   chat: 'Chat',
   library: 'Models & harnesses',
   activity: 'Activity',
+  workflows: 'Workflows',
   data: 'Data map',
   settings: 'Settings',
   host: 'Environment',
@@ -157,7 +161,7 @@ function animateRing() {
       (ringFrame % 8) * 100 / 7 + '% ' + Math.floor(ringFrame / 8) * 100 / 7 + '%';
     if (!play || document.hidden || noRoom.matches || state?.compute?.paused ||
         $('modal').open || !$('history').hidden) return;
-    const busy = state?.jobs.some(active) || state?.compute?.hardware?.thermal === 'fair' ||
+    const busy = state?.workflows?.runs?.some((j) => ['queued', 'running'].includes(j.status)) || state?.jobs.some(active) || state?.compute?.hardware?.thermal === 'fair' ||
       $('prompt').value;
     ringTimer = setTimeout(() => {
       ringFrame = (ringFrame + 1) % 64;
@@ -441,6 +445,8 @@ function render(force = false) {
   document.querySelector('main').classList.toggle('home', home);
   $('composer').hidden = view !== 'chat';
   sidebar();
+  if (typeof workflowSync === 'function') workflowSync();
+  if (view === 'workflows' && $('wf-editor') && !force) return;
   const key = JSON.stringify([
     view,
     chat,
@@ -463,6 +469,7 @@ function render(force = false) {
         ? home
           ? startScreen()
           : transcript()
+        : view === 'workflows' ? workflowScreen()
         : `<div class="page">${{ library, activity, data: mapView, settings, host: environment }[view]()}</div>`;
     if (openModels && view === 'library' && document.querySelector('.other-models')) document.querySelector('.other-models').open = true;
     if (openHelp && view === 'settings') document.querySelector('.resource-help').open = true;
@@ -529,7 +536,7 @@ async function refresh(force = false, polling = false) {
     if (seq === sequence) throw err;
   } finally {
     if (seq === sequence && !document.hidden) {
-      const busy = state?.jobs.some((j) => active(j) && j.status !== 'approval');
+      const busy = state?.workflows?.runs?.some((j) => ['queued', 'running'].includes(j.status)) || state?.jobs.some((j) => active(j) && j.status !== 'approval');
       timer = setTimeout(tick, busy ? 350 : 5000);
     }
   }
@@ -599,6 +606,7 @@ async function action(a, id) {
   }
   if (!state) return toast('Waiting for the workspace to connect.');
   if (locked) return;
+  if (a.startsWith('wf-')) return workflowAction(a.slice(3), id);
   if (a === 'quick') return quickSearch();
   if (a === 'quick-actions') return draftActions(id);
   if (a === 'file-actions') return fileActions(id);

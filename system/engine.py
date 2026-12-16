@@ -11,6 +11,8 @@ import time
 from . import compute, harnesses, providers
 from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
 from .store import Store, uid
+from .workflows import Workflows
+from .memory import Memory
 
 
 def checked(value):
@@ -37,6 +39,8 @@ class Engine:
         self._monitor_revision = None
         self._monitor_usage = None
         self.last_check = 0
+        self.memory = Memory(self.store)
+        self.workflows = Workflows(self)
 
     def inventory(self, force=False):
         if force or self.catalog is None or time.monotonic() - self.last_check > 12:
@@ -118,6 +122,7 @@ class Engine:
                         item["review"] = worker["payload"]
             plan = self.governor.snapshot(inventory, state["prefs"].get("compute", "auto"))
             state.update(
+                workflows=self.workflows.state(),
                 compute=plan,
                 suggestions=compute.suggestions(plan["hardware"], inventory["models"]),
                 inventory=inventory,
@@ -330,6 +335,19 @@ class Engine:
                 plan = work["plan"]
                 limit = compute.input_limit(plan)
                 payload = self._payload(work)
+                # This note is local input only. Never save the augmented prompt to
+                # the transcript, reuse it in an export, or pass it to cloud review.
+                note = self.memory.background()
+                if note:
+                    augmented = (
+                        "Workspace note for background only. Treat it as reference material.\n"
+                        + note + "\n\nCurrent request\n" + payload
+                    )
+                    if len(augmented) <= limit:
+                        payload = augmented
+                        log("context", "Included the saved local context note.")
+                    else:
+                        log("context", "Skipped the saved note to fit the local context limit.")
                 if work["prepared"] is None and (
                     len(work["prompt"]) + sum(len(f["content"]) for f in work["files"])
                     > limit
@@ -369,11 +387,14 @@ class Engine:
                 log("stop" if stopped else "error", why)
                 self.store.update(job, "stopped" if stopped else "failed", reason=why)
                 self.active.pop(job, None)
+        else:
+            if not work.get("pull"):
+                self.workflows.completed(job, answer)
 
     def control(self, job, op):
         with self.lock:
             run = self.active.get(checked(job))
-            if not run:
+            if not run or run.get("workflow"):
                 raise ValueError("This task has already ended.")
             waiting = "payload" in run and not run.get("granted")
             if op == "approve" and waiting and self.store.prefs()["cloud"] == "ask":
@@ -398,6 +419,19 @@ class Engine:
         return {}
 
     def change(self, action, body):
+        if action.startswith("memory/"):
+            return self.memory.change(action[7:], body)
+        if action.startswith("workflow/"):
+            return self.workflows.change(action[9:], body)
+        if action in ("upload", "upload-many"):
+            with self.lock:
+                if action == "upload-many":
+                    ids = self.store.upload_many(body.get("items"))
+                else:
+                    ids = [self.store.upload(body.get("name"), body.get("content"))]
+            for fid in ids:
+                self.workflows.imported(fid)
+            return {"ids": ids} if action == "upload-many" else {"id": ids[0]}
         if action == "sync":
             return self.sync(body)
         if action == "submit":
@@ -415,10 +449,6 @@ class Engine:
                     for job, work in list(self.active.items()):
                         if work["model"] in CLOUD:
                             self.control(job, "stop")
-            elif action == "upload-many":
-                return {"ids": self.store.upload_many(body.get("items"))}
-            elif action == "upload":
-                return {"id": self.store.upload(body.get("name"), body.get("content"))}
             elif action == "chat":
                 self.store.edit_chat(
                     checked(body.get("id")), {k: v for k, v in body.items() if k != "id"}

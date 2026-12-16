@@ -257,8 +257,7 @@ function showActions(files, text, preferred, newChat) {
 
 function hasDraft(id) {
   if (id === chat) return !!($('prompt').value.trim() || attached.length);
-  let value = draftCache.get(id);
-  try { value ||= JSON.parse(sessionStorage.getItem(draftKey(id))); } catch {}
+  const value = draftCache.get(id);
   return !!(value?.text?.trim() || value?.files?.length);
 }
 

@@ -360,6 +360,9 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage
         }
         if plan is not None:
             body.update(options=plan["options"], keep_alive=plan["keep_alive"], truncate=False)
+            if plan.get("workflow_schema"):
+                body["format"] = plan["workflow_schema"]
+                body["options"] = dict(body["options"], temperature=0, seed=17)
             limit = plan["options"].get("num_predict")
             # Other Qwen releases may require thinking even in economy mode.
             base, _, tag = model.lower().partition(":")

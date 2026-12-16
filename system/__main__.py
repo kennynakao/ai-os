@@ -19,6 +19,10 @@ STATIC = {
     "/monitor.js": "monitor.js",
     "/monitor.css": "monitor.css",
     "/app.js": "app.js",
+    "/workflows.js": "workflows.js",
+    "/workflows.css": "workflows.css",
+    "/memory.js": "memory.js",
+    "/memory.css": "memory.css",
     "/style.css": "style.css",
     "/workspace.js": "workspace.js",
     "/actions.js": "actions.js",
@@ -138,10 +142,12 @@ def serve(port, home):
     server.engine = Engine(home)
     print("AI OS running at http://127.0.0.1:%s" % port, flush=True)
     try:
+        server.engine.workflows.start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        server.engine.workflows.close()
         server.server_close()
 
 
