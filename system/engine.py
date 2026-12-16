@@ -43,6 +43,12 @@ def consent_digest(token, job, model, provider_model, message):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+CLOSING = "AI OS is shutting down. Try again after it restarts."
+# Shutdown outcomes. A visible partial is kept, exactly as after a user stop.
+SHUTDOWN_STOP = "Stopped because AI OS shut down."
+SHUTDOWN_DECLINE = "Declined because AI OS shut down. No request sent."
+
+
 def harness_modes(events):
     return {
         event["job"]: harnesses.BY_NAME.get(event["label"], "direct")
@@ -66,6 +72,11 @@ class Engine:
         # Final outcomes whose write failed. Retried, never re-run.
         self._unsettled = {}
         self._retry_at = 0
+        # Set once shutdown starts: no new generation, download, approval or import.
+        self.closing = threading.Event()
+        # Set if shutdown gave up waiting. A straggler then keeps its outcome in
+        # memory and never writes after the lease is handed to a successor.
+        self._released = False
         self.memory = Memory(self.store)
         self.workflows = Workflows(self)
 
@@ -298,6 +309,8 @@ class Engine:
             receipt = (identity, digest)
         inventory = self.inventory()
         with self.lock:
+            if self.closing.is_set():
+                raise ValueError(CLOSING)
             # Pending outcomes keep their own write, separate from this request.
             self._settle()
             previous, prefs, files = self._submit_reads(receipt, chat, expected, ids)
@@ -426,6 +439,8 @@ class Engine:
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_:/.-]{1,100}", name):
             raise ValueError("Enter a valid Ollama model name.")
         with self.lock:
+            if self.closing.is_set():
+                raise ValueError(CLOSING)
             self._settle()
             for job, work in self.active.items():
                 if work.get("pull"):
@@ -457,6 +472,9 @@ class Engine:
     def _launch(self, job, work, status, why):
         """Start a committed job, or release its reservation and record why it did not run."""
         try:
+            if self.closing.is_set():
+                # Shutdown began after this caller's own closing check.
+                raise RuntimeError("closing")
             self._start(job)
         except Exception:
             work.setdefault("log", []).append(("error", why, None, time.time()))
@@ -488,6 +506,9 @@ class Engine:
         """Write every pending outcome in one transaction. Hold self.lock."""
         if not self._unsettled:
             return True
+        if self._released:
+            # The lease may already belong to a successor. Keep it in memory only.
+            return False
         pending = list(self._unsettled.items())
         try:
             with self.store.batch():
@@ -505,6 +526,8 @@ class Engine:
     def _flush(self, job, work):
         """Durably save buffered events before a step that must leave a record."""
         events = work.get("log")
+        if self._released:
+            raise RuntimeError("The workspace was released.")
         if events:
             self.store.record_outcome(job, events)
             work["log"] = []
@@ -577,7 +600,7 @@ class Engine:
             elif model in CLOUD:
                 with self.lock:
                     if (
-                        not work.get("granted")
+                        self.closing.is_set() or not work.get("granted")
                         or self.store.prefs()["cloud"] != "ask"
                         or stop.is_set()
                     ):
@@ -599,6 +622,9 @@ class Engine:
                 answer = providers.chat(model, messages, work["stream"], emit, stop)
                 log("received", "Received reply from " + model + ".")
             else:
+                if stop.is_set():
+                    # Stopped (for example by shutdown) before it began: no call.
+                    raise InterruptedError()
                 plan = work["plan"]
                 limit = compute.input_limit(plan)
                 payload = self._payload(work)
@@ -657,7 +683,9 @@ class Engine:
                                         tick=lambda: emit(""))
                 self._invalidate_inventory()
             with self.lock:
-                if stop.is_set() and not work.get("completed"):
+                # chat() raises once stop is set, so a returned answer is whole.
+                # A user stop still discards it; shutdown keeps what was received.
+                if stop.is_set() and not work.get("completed") and not work.get("shutdown"):
                     raise InterruptedError()
                 log("write", "Saved answer on this device." if not work.get("pull") else answer)
                 saved = self._finish(job, work, "done", answer=answer, usage=usage)
@@ -665,7 +693,7 @@ class Engine:
             with self.lock:
                 stopped = stop.is_set() or isinstance(error, InterruptedError)
                 why = (
-                    "Stopped by user."
+                    (SHUTDOWN_STOP if work.get("shutdown") else "Stopped by user.")
                     if stopped
                     else (
                         str(error)
@@ -680,7 +708,9 @@ class Engine:
         else:
             # Hooks see only answers that are saved. A pending answer is kept
             # for retry but does not trigger automation later.
-            if saved and not work.get("pull") and not (usage or {}).get("incomplete"):
+            # Workflows are closing during shutdown and accept no new runs.
+            if (saved and not work.get("pull") and not self.closing.is_set()
+                    and not (usage or {}).get("incomplete")):
                 self.workflows.completed(job, answer)
 
     def _consent(self, job, run, digest):
@@ -700,6 +730,9 @@ class Engine:
             if not run or run.get("workflow"):
                 raise ValueError("This task has already ended.")
             waiting = "payload" in run and not run.get("granted")
+            if op == "approve" and self.closing.is_set():
+                # Shutdown declines every review. Never start a paid request now.
+                raise ValueError(CLOSING)
             if op == "approve" and waiting and self.store.prefs()["cloud"] == "ask":
                 # Approval is bound to the exact preview the reviewer opened. A
                 # missing, stale or reused digest fails closed without sending.
@@ -744,6 +777,76 @@ class Engine:
                 raise ValueError("This approval is no longer valid.")
         return {}
 
+    def shutdown(self, timeout=5.0):
+        """Quiesce engine workers before the service releases its lease.
+
+        Call from the shutdown path, never from a signal handler: it takes the
+        engine lock (bounded) and waits. It rejects new work, declines every
+        unapproved cloud review, signals every engine worker to stop, then waits
+        up to timeout seconds, without holding the lock, for their outcomes and
+        any earlier unsaved outcomes to be written. A visible partial is saved
+        as after a user stop. Nothing is sent or re-run to wind down, and a
+        stalled worker is abandoned at the deadline: afterwards the engine
+        writes no outcome, so nothing lands after the lease is released.
+
+        Workflow model calls (workflow=True) belong to Workflows.close.
+        Return True if every engine worker ended and every outcome is saved.
+        """
+        deadline = time.monotonic() + timeout
+        self.closing.set()
+        if self.lock.acquire(timeout=max(0.0, timeout)):
+            try:
+                self._signal_workers(decline=True)
+            finally:
+                self.lock.release()
+        else:
+            # A stuck lock holder. Stop events are thread safe; reviews stay
+            # pending and startup recovery marks them interrupted.
+            self._signal_workers(decline=False)
+        next_retry = 0.0
+        while True:
+            left = deadline - time.monotonic()
+            if self.lock.acquire(timeout=max(0.0, min(left, 0.25))):
+                try:
+                    busy = any(not w.get("workflow") for w in list(self.active.values()))
+                    if self._unsettled and time.monotonic() >= next_retry:
+                        # One transaction for every pending outcome. Disk writes only.
+                        self._settle()
+                        next_retry = time.monotonic() + 0.5
+                    if not busy and not self._unsettled:
+                        self._released = True
+                        return True
+                finally:
+                    self.lock.release()
+            if left <= 0:
+                break
+            time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+        # Abandon stragglers. Plain attribute store: no lock needed.
+        self._released = True
+        return False
+
+    def _signal_workers(self, decline):
+        """Ask every engine worker to stop. Hold self.lock if decline is True."""
+        try:
+            runs = list(self.active.items())
+        except RuntimeError:  # Changed during the copy without the lock.
+            runs = []
+        for job, work in runs:
+            if work.get("workflow"):
+                continue
+            if not work["stop"].is_set():
+                # Not already stopped by the user: record why it ended.
+                work["shutdown"] = True
+            work["stop"].set()
+            entry = work.get("download")
+            if entry is not None and not entry.done.is_set():
+                entry.cancel.set()
+            if decline and "payload" in work and not work.get("granted"):
+                # A review that was never approved. Nothing was sent.
+                work.pop("consent", None)
+                work.setdefault("log", []).append(("deny", SHUTDOWN_DECLINE, None, time.time()))
+                self._finish(job, work, "stopped", reason=SHUTDOWN_DECLINE)
+
     def settings(self, body):
         """Patch only the preferences named in the request.
 
@@ -784,6 +887,8 @@ class Engine:
         if action in ("upload", "upload-many"):
             replayed = False
             with self.lock:
+                if self.closing.is_set():
+                    raise ValueError(CLOSING)
                 if "request_id" in body or "replay_only" in body:
                     # A retry after a lost response returns the original import.
                     # The files, their receipt and nothing else commit together.

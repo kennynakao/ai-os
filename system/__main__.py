@@ -151,6 +151,15 @@ class _Stop(Exception):
 # Bounded wait for request threads at shutdown. An idle client that never sends
 # its request must not hold a systemd stop until the kill timeout.
 DRAIN_SECONDS = 3
+# Bounded wait for engine workers to record how they ended. A stalled model
+# call is abandoned, not awaited, and writes nothing afterwards.
+WORKER_SECONDS = 5
+
+
+def _quiesce(shutdown):
+    if not shutdown(WORKER_SECONDS):
+        print("AI OS shutdown: a task was still ending. It will show as interrupted.",
+              file=sys.stderr, flush=True)
 
 
 class WorkspaceServer(ThreadingHTTPServer):
@@ -302,11 +311,21 @@ def serve(port, home):
             pass
         finally:
             # Also after a partial startup: whatever started is stopped.
+            # Close admission before helper cleanup. Existing request threads
+            # can still be parsing a submission or cloud approval at this point.
+            closing = getattr(getattr(server, "engine", None), "closing", None)
+            if closing is not None:
+                closing.set()
             for label in ("helper", "agent"):
                 if hasattr(server, label):
                     _close(label, getattr(server, label).close)
             if hasattr(server, "engine"):
                 _close("workflows", server.engine.workflows.close)
+                # Engine workers are daemon threads. Stop them and let their
+                # outcomes (a visible partial too) save before the lease goes.
+                quiesce = getattr(server.engine, "shutdown", None)
+                if quiesce is not None:
+                    _close("workers", lambda: _quiesce(quiesce))
             if not server.drain(DRAIN_SECONDS):
                 print("AI OS shutdown: a request was still open.", file=sys.stderr, flush=True)
     finally:
