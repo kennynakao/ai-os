@@ -57,7 +57,7 @@
           <label for="agent-model">Local model</label>
           <select id="agent-model"></select>
           <label for="agent-goal">What would you like to do?</label>
-          <textarea id="agent-goal" rows="3" placeholder="Find my meeting notes in the agent folder and summarize them."></textarea>
+          <textarea id="agent-goal" rows="3" maxlength="900" placeholder="Find my meeting notes in the agent folder and summarize them."></textarea>
           <small>Review each step before it runs.</small>
           <div class="line"><span class="spacer"></span>
             <button id="agent-plan" type="submit" class="primary">Propose step</button></div>
@@ -67,6 +67,7 @@
           <p id="agent-answer"></p>
           <div id="agent-action">
             <strong id="agent-tool"></strong>
+            <pre id="agent-target" aria-label="Target from the last page read" tabindex="0" hidden></pre>
             <pre id="agent-arguments" aria-label="Exact tool arguments" tabindex="0"></pre>
           </div>
           <div id="agent-result"></div>
@@ -147,6 +148,8 @@
       field('answer').textContent = turn.answer || '';
       field('action').hidden = done;
       field('tool').textContent = tool || '';
+      field('target').hidden = !turn.target;
+      field('target').textContent = turn.target ? 'Page and control from the browser\n' + json(turn.target) : '';
       field('arguments').textContent = done ? '' : json(turn.arguments || {});
       field('arguments').scrollTop = 0;
       if (result && !review) {
@@ -165,6 +168,12 @@
       }
       field('note').textContent = review ? 'Check the tool and its arguments. Allow runs this step once.'
         : done ? '' : 'Next step asks the model for a proposal. You’ll review it before it runs.';
+      if (review && turn.target) {
+        field('note').textContent = 'Check this page and control. Sites can receive text immediately, and clicks may submit forms.';
+      }
+      if (review && tool.startsWith('desktop_')) {
+        field('note').textContent = 'Check the guest screen and keyboard focus. This action can affect other guest apps.';
+      }
       allow.hidden = !review;
       next.hidden = phase !== 'result';
       cancel.textContent = done ? 'New goal' : 'Cancel';

@@ -114,10 +114,14 @@ const turn = {
   assert.equal(field('approve').hidden, true);
   assert.equal(field('next').hidden, false);
 
-  reply = {...base, turn:{...turn, id:'2', step:2, tool:'file_read', arguments:{path:'notes.txt'}}};
+  const target = {page:'https://example.com/',control:{ref:'abc-1',label:unsafe}};
+  reply = {...base, turn:{...turn, id:'2', step:2, tool:'browser_click', arguments:{ref:'abc-1'},target}};
   await click('next');
   assert.deepEqual(calls[4], ['agent/next', {id:'1'}]);
   assert.equal(calls.length, 5);
+  assert.equal(field('target').hidden, false);
+  assert(field('target').textContent.includes(unsafe));
+  assert(field('note').textContent.includes('submit'));
   assert.equal(field('result').children.length, 0);
   assert.equal(field('approve').disabled, false);
 

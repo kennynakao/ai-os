@@ -126,6 +126,22 @@ class LocalAgentTests(unittest.TestCase):
             self.step("approve", turn)
             call.assert_called_once_with("browser_open", {"url": "https://example.org"})
 
+    def test_control_preview_comes_from_browser_and_rejects_unknown_ref(self):
+        self.agent._browser = lambda: True
+        page = {"url": "https://example.org/", "controls": [{"ref": "09ab-0", "kind": "button", "label": "More"}]}
+        with patch("system.agent_browser.Browser.call", return_value=page) as call:
+            opened = self.plan({"tool": "browser_open"}, {"url": page["url"]},
+                               {"tool": "browser_click"}, {"ref": "invented"},
+                               {"tool": "browser_click"}, {"ref": "09ab-0"})
+            result = self.step("approve", opened)
+            with self.assertRaisesRegex(ValueError, "current page"):
+                self.step("next", result)
+            click = self.step("next", result)
+            self.assertEqual(call.call_count, 1)
+            self.assertEqual(click["target"], {"page": page["url"], "control": page["controls"][0]})
+            self.step("approve", click)
+            call.assert_called_with("browser_click", {"ref": "09ab-0"})
+
     def test_no_side_effect_on_malformed_model_output(self):
         self.infer.return_value = "not JSON"
         with self.assertRaisesRegex(ValueError, "proposal"):
