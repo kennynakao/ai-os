@@ -318,7 +318,7 @@ class VaultFaultTests(Base):
         self.assertEqual(self.saved(job), (None, []))
         with store.batch():
             job = store.new_job(uid(), "Saved once", "test")
-            store.record(job, [("route", "x", None, 1.0)], "done", answer="ok")
+            store.record_outcome(job, [("route", "x", None, 1.0)], "done", answer="ok")
         self.assertEqual(self.disk.calls, before + 1)
         self.assertEqual(self.saved(job)[1], ["route"])
 

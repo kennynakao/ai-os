@@ -77,6 +77,9 @@ class Store:
         # Set when a committed snapshot could not be confirmed durable.
         self.warning = ""
         self._batch = threading.local()
+        # Callables (kind, key) that may raise ValueError to refuse a deletion,
+        # e.g. while a paused workflow run will still read the file.
+        self.delete_guards = []
         with self.connect() as db:
             db.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('running','approval','queued','stopping')")
 
@@ -209,7 +212,7 @@ class Store:
                 (job, action, label, file, time.time() if created is None else created),
             )
 
-    def record(self, job, events=(), status=None, *, usage=None, **changes):
+    def record_outcome(self, job, events=(), status=None, *, usage=None, **changes):
         """Commit buffered (action, label, asset, created) events and an optional
         status change in one transaction. Return False if the job was deleted."""
         with self.connect() as db:
@@ -232,6 +235,41 @@ class Store:
             if usage is not None:
                 # Commit counters and the completed answer in the same transaction.
                 assert status == "done"
+                db.execute(
+                    """INSERT INTO local_runs(job,prompt,tokens,tps,load_s,ttft_s)
+                       VALUES(?,?,?,?,?,?)""",
+                    (job, usage.get("prompt"), usage.get("tokens"), usage.get("tps"),
+                     usage.get("load_s"), usage.get("ttft_s")),
+                )
+
+    def record(self, chat, title, model, events, *, kind="workflow"):
+        """Store one metadata-only task and its events in one transaction.
+
+        events: iterable of (action, label, asset_id_or_None). Never pass content.
+        """
+        now, job = time.time(), uid()
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (job, chat, title, "", model, "running", "", now, now, kind),
+            )
+            db.executemany(
+                "INSERT INTO events(job,action,label,asset,created) VALUES (?,?,?,?,?)",
+                [(job, action, label, asset, now) for action, label, asset in events],
+            )
+        return job
+
+    def finish(self, job, status, reason, events=(), usage=None):
+        """Record an outcome, its events and, for a completed local call, its counters."""
+        now = time.time()
+        with self.connect() as db:
+            db.executemany(
+                "INSERT INTO events(job,action,label,asset,created) VALUES (?,?,?,?,?)",
+                [(job, action, label, asset, now) for action, label, asset in events],
+            )
+            db.execute("UPDATE jobs SET status=?, reason=?, updated=? WHERE id=?",
+                       (status, reason, now, job))
+            if usage is not None and status == "done":
                 db.execute(
                     """INSERT INTO local_runs(job,prompt,tokens,tps,load_s,ttft_s)
                        VALUES(?,?,?,?,?,?)""",
@@ -390,7 +428,7 @@ class Store:
             return [
                 dict(r)
                 for r in db.execute(
-                    """SELECT events.*, jobs.model, jobs.status,
+                    """SELECT events.*, jobs.kind, jobs.model, jobs.status,
                 jobs.chat, substr(jobs.question,1,100) AS title FROM events JOIN jobs ON events.job=jobs.id
                 WHERE asset=? ORDER BY events.id DESC""",
                     (fid,),
@@ -398,6 +436,8 @@ class Store:
             ]
 
     def delete(self, key, value):
+        for guard in list(self.delete_guards):
+            guard(key, value)
         with self.connect() as db:
             if key == "file":
                 db.execute("DELETE FROM files WHERE id=?", (value,))

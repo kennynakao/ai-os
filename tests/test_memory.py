@@ -84,6 +84,16 @@ class ContextTests(unittest.TestCase):
                 self.save("restored", True, stale)
         self.assertEqual(self.memory.background(), "")
 
+    def test_failed_write_reports_error_and_keeps_saved_note(self):
+        self.save("kept", True, 0)
+        with patch("system.vault._write", side_effect=OSError("No space left on device")):
+            with self.assertRaisesRegex(ValueError, "left unchanged"):
+                self.save("lost", False, 1)
+        self.assertEqual(self.memory.background(), "kept")
+        self.assertEqual(self.memory.change("get", {})["version"], 1)
+        # The same version still applies, so the user can retry the edit.
+        self.assertEqual(self.save("retried", True, 1)["version"], 2)
+
     @unittest.skipUnless(shutil.which("node"), "Node is optional")
     def test_context_editor(self):
         subprocess.run(["node", "-e", CLIENT], check=True, timeout=10,

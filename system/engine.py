@@ -408,7 +408,7 @@ class Engine:
         try:
             with self.store.batch():
                 for job, entry in pending:
-                    self.store.record(job, entry["events"], entry["status"],
+                    self.store.record_outcome(job, entry["events"], entry["status"],
                                       usage=entry["usage"], **entry["changes"])
         except Exception:
             self._retry_at = time.monotonic() + 5
@@ -422,7 +422,7 @@ class Engine:
         """Durably save buffered events before a step that must leave a record."""
         events = work.get("log")
         if events:
-            self.store.record(job, events)
+            self.store.record_outcome(job, events)
             work["log"] = []
 
     def _run(self, job, work):
@@ -618,7 +618,7 @@ class Engine:
                     )
                 # Save the approval before granting it. If this write fails the
                 # review stays pending and nothing is sent.
-                self.store.record(
+                self.store.record_outcome(
                     job, [("allow", "Approved once for " + run["model"] + ".", None, time.time())],
                     "running",
                 )

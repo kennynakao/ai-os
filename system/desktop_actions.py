@@ -99,8 +99,23 @@ def _session():
             "CHROMIUM_USER_FLAGS": "--disable-gpu --disable-background-networking --disable-default-apps"}
 
 
-def execute(step, *, approved=False):
-    """Dispatch a step only after the caller has approved this exact preview."""
+class Cancelled(RuntimeError):
+    """The caller withdrew the action before dispatch. Nothing was launched."""
+
+
+def _dispatch(commit):
+    # The last point at which a stop can still prevent the launch. Once the
+    # gate returns True the caller must treat the action as committed.
+    if commit is not None and commit() is not True:
+        raise Cancelled("Stopped before dispatch. Nothing was launched.")
+
+
+def execute(step, *, approved=False, commit=None):
+    """Dispatch a step only after the caller has approved this exact preview.
+
+    commit, if given, is called after any slow lookup and immediately before the
+    launch. Return True to proceed; anything else raises Cancelled.
+    """
     if approved is not True:
         raise RuntimeError("Review and approve this desktop action first.")
     step = normalize(step)
@@ -115,6 +130,7 @@ def execute(step, *, approved=False):
             cmd = ["/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()),
                    "--focus", step["app"]]
             options["env"]["AIOS_GUEST"] = "1"
+            _dispatch(commit)
             if subprocess.run(cmd, timeout=4, **options).returncode:
                 raise RuntimeError("Open the target app in the guest before switching to it.")
             return "Requested focus for " + _LABEL[step["app"]] + "."
@@ -125,6 +141,7 @@ def execute(step, *, approved=False):
         else:
             cmd = list(_OPEN[step["app"]])
             label = _LABEL[step["app"]]
+        _dispatch(commit)
         child = subprocess.Popen(cmd, start_new_session=True, **options)
         threading.Thread(target=child.wait, daemon=True).start()
         return "Requested " + label + " in the Linux desktop."

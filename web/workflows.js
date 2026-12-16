@@ -12,7 +12,47 @@ const wfModelStep = s => ['review','summarize','prompt'].includes(s.action);
 const wfDesktopStep = s => ['open_app','focus_app','open_url'].includes(s.action);
 const wfData = () => state.workflows || {items:[], templates:[], runs:[]};
 const wfNew = () => ({name:'New workflow', model:'auto', enabled:false, trigger:'manual', steps:[]});
-let wfDraft, wfTemplate, wfJSON = null, wfDirty = false, wfBusy = false, wfRunKey = '';
+let wfDraft, wfTemplate, wfJSON = null, wfDirty = false, wfBusy = false, wfRunKey = '', wfNavKey = '';
+// Runs that still hold work. 'retry' waits for the local model and can be stopped.
+const wfLive = r => ['queued','retry','running','approval','stopping'].includes(r.status);
+// The saved copy of the open workflow: undefined for an unsaved draft, null if deleted elsewhere.
+function wfServer() {
+  if (!wfDraft?.id) return undefined;
+  return wfData().items.find(w => w.id === wfDraft.id) || null;
+}
+// True when another client saved a newer revision or deleted this workflow.
+function wfStale() {
+  const saved = wfServer();
+  return saved !== undefined && (saved === null || (saved.revision ?? 0) > (wfDraft.revision ?? 0));
+}
+function wfSummary(w) {
+  if (!w) return ['Deleted'];
+  const step = s => wfActions[s.action] + (s.name ? ' → ' + s.name : s.url ? ' → ' + s.url :
+    s.app ? ' → ' + wfApps[s.app] : s.prompt ? ' → “' + s.prompt.slice(0,60) + '”' : '');
+  return [
+    'Name: ' + w.name,
+    'Trigger: ' + wfTriggers[w.trigger] + (w.match ? ' · ' + w.match : ''),
+    'Runs automatically: ' + (w.enabled ? 'yes' : 'no'),
+    'Model: ' + w.model,
+    ...w.steps.map((s, i) => 'Step ' + (i + 1) + ': ' + step(s)),
+  ];
+}
+// Show both versions side by side, then offer reload or save a copy.
+function wfConflict() {
+  const saved = wfServer();
+  const mine = wfSummary(wfDraft), theirs = wfSummary(saved);
+  const rows = Array.from({length: Math.max(mine.length, theirs.length)}, (_, i) => {
+    const changed = mine[i] !== theirs[i];
+    return `<tr${changed ? ' class="wf-changed"' : ''}><td>${e(theirs[i] ?? '')}</td><td>${e(mine[i] ?? '')}</td></tr>`;
+  }).join('');
+  modal(saved ? 'Workflow changed on another device' : 'Workflow deleted on another device', `<div class="wf-dialog">
+    <p>${saved ? 'Nothing was saved or run. Review the newer version before continuing.'
+      : 'Nothing was saved or run. Save your version as a new workflow to keep it.'}</p>
+    <table class="wf-diff"><thead><tr><th>Saved now</th><th>Your version</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="buttons">${saved ? wfButton('reload','Reload saved version','border') : ''}
+      ${wfButton('copy','Save mine as a copy','primary')}</div>
+  </div>`);
+}
 
 function wfSelect(source, template) {
   wfDraft = JSON.parse(JSON.stringify(source || wfNew()));
@@ -46,14 +86,14 @@ function wfMenu() {
   const row = (w, key, on) => btn('wf-load', key,
     icon(w.id ? 'workflow' : wfGlyphs[w.steps[0]?.action] || 'workflow') + `<span class="cut">${e(w.name)}</span>` +
     (w.id && w.enabled ? '<i title="Enabled"></i>' : ''), on ? 'wf-current' : '');
-  return `<div class="wf-menu">
+  return `<div id="wf-nav"><div class="wf-menu">
     ${items.length ? '<h3>Saved</h3>' + items.map(w => row(w, w.id, wfDraft.id === w.id)).join('') : ''}
     <h3>Templates</h3>${templates.map((w, i) => row(w, 't' + i, wfTemplate === i)).join('')}
     </div>
     <select aria-label="Choose workflow or template" id="wf-picker"><option value="">Workflows &amp; templates</option>
       ${items.map(w => `<option value="${e(w.id)}">${e(w.name)}</option>`).join('')}
       ${templates.map((w,i) => `<option value="t${i}">${e(w.name)}</option>`).join('')}
-    </select>`;
+    </select></div>`;
 }
 function wfNode(type, glyph, heading, content, controls = '') {
   return `<div class="wf-node wf-${type}">
@@ -96,7 +136,9 @@ function wfEditor() {
     ? '<p>Open the virtual desktop to use browser and app actions.</p>' : '') +
     (w.steps.some(wfModelStep) && !state.inventory.models.length
       ? '<p>Install a local model to run this workflow. ' + btn('tab','library','View models','border') + '</p>' : '');
-  return `<div class="wf-bar">
+  const stale = wfStale() ? `<p class="wf-stale" role="alert">${wfServer() ? 'Changed' : 'Deleted'} on another device.
+    Running and saving are paused until you review it. ${wfButton('conflict','Review changes','border')}</p>` : '';
+  return `${stale}<div class="wf-bar">
     ${code ? '<h2>Hook JSON</h2>' : `<input type="text" maxlength="80" aria-label="Workflow name" data-wf="name" value="${e(w.name)}">`}
     <div class="wf-switch">${wfButton('visual',icon('workflow') + 'Visual',code ? '' : 'wf-on')}
     ${wfButton('code',icon('code') + 'Code',code ? 'wf-on' : '')}</div>
@@ -176,9 +218,13 @@ function wfReadCode() {
       parsed.steps.length > 8 || parsed.steps.some(s => !s || !owns(wfActions, s.action)) ||
       (parsed.enabled !== undefined && typeof parsed.enabled !== 'boolean'))
     throw new Error('Check the trigger, enabled flag and step actions.');
-  // Never import a saved ID from pasted JSON.
+  // Never import a saved ID or revision from pasted JSON.
   delete parsed.id;
-  if (wfDraft.id) parsed.id = wfDraft.id;
+  delete parsed.revision;
+  if (wfDraft.id) {
+    parsed.id = wfDraft.id;
+    parsed.revision = wfDraft.revision;
+  }
   wfDraft = {...wfNew(), ...parsed};
   if (wfDraft.trigger === 'manual') wfDraft.enabled = false;
   wfJSON = null;
@@ -234,7 +280,10 @@ async function wfGenerate() {
     button.textContent = 'Create draft';
   }
 }
+let wfRunRevision;
 function wfRunDialog() {
+  // Run only the revision shown when this dialog opened, even if the editor reloads meanwhile.
+  wfRunRevision = wfDraft.revision;
   modal('Run ' + wfDraft.name, `<div class="wf-dialog">
     <p>Run once using a workspace file or sample text. Leave both empty for desktop shortcuts.</p>
     <select id="wf-file" aria-label="Input file"><option value="">Use sample text</option>
@@ -246,24 +295,45 @@ function wfRunDialog() {
 }
 function wfRunRows() {
   const {runs,warning} = wfData();
-  const sort = r => r.status === 'approval' ? 0 : active(r) ? 1 : 2;
+  const sort = r => r.status === 'approval' ? 0 : wfLive(r) ? 1 : 2;
   return (warning ? `<p>${e(warning)}</p>` : '') + (runs.length ? [...runs].sort((a,b) => sort(a)-sort(b)).map(r => {
     const step = r.review;
+    // The token is issued for this run and this step only.
     const approval = r.status === 'approval' && step && r.token ?
-      `<strong>${e(wfActions[step.action])} in the virtual desktop?</strong>
+      `<strong>Step ${r.step+1}: ${e(wfActions[step.action])} in the virtual desktop?</strong>
        <bdi dir="ltr">${e(step.url || wfApps[step.app])}</bdi>
        ${btn('wf-approve',r.id+'.'+r.token, 'Allow once','primary')}` : '';
+    const result = !r.file_id ? ''
+      : r.result_status === 'deleted' ? '<small class="wf-gone">Result unavailable · the saved file was deleted from Data map.</small>'
+      : btn('file',r.file_id,icon('file')+'View result','border');
     return `<section class="wf-run"><div class="line"><h3 class="wrap">${e(r.name)}</h3>${status(r)}</div>
       <small>${e(new Date(1000*r.created).toLocaleString())} · ${e(r.source)} · Step ${r.step+1}</small>
       <p>${e(r.message)}</p>${approval}
-      ${active(r) ? btn('wf-stop',r.id,approval ? 'Decline' : 'Stop','border') : ''}
-      ${r.file_id ? btn('file',r.file_id,icon('file')+'View result','border') : ''}
+      ${wfLive(r) ? btn('wf-stop',r.id,approval ? 'Decline' : 'Stop','border') : ''}
+      ${result}
       ${r.output ? `<details><summary>Read output</summary><pre>${e(r.output)}</pre></details>` : ''}
     </section>`;
   }).join('') : '<p>Save a workflow, then choose Run to see its progress here.</p>');
 }
 function workflowSync() {
-  const {runs,warning} = wfData();
+  const {runs,warning,items} = wfData();
+  if (wfDraft && !wfBusy && view === 'workflows' && $('wf-editor')) {
+    // The editor is not repainted by polling. Keep it and the menu current.
+    const navKey = JSON.stringify(items.map(w => [w.id, w.name, w.enabled, w.revision]));
+    if (navKey !== wfNavKey && $('wf-nav')) {
+      wfNavKey = navKey;
+      $('wf-nav').outerHTML = wfMenu();
+    }
+    const saved = wfServer();
+    if (wfStale()) {
+      if (saved && !wfDirty && wfJSON === null) {
+        // Nothing local to lose: show the newer version instead of the old one.
+        wfSelect(saved, undefined);
+        wfRedraw();
+        toast('Updated from another device.');
+      } else if (!$('wf-editor').querySelector?.('.wf-stale')) wfRedraw();
+    }
+  }
   const pending = runs.some(r => r.status === 'approval');
   $('workflow-link')?.classList.toggle('wf-pending',pending);
   const button = $('wf-history');
@@ -294,19 +364,41 @@ async function wfCommit(op, body) {
   wfBusy = true;
   const editor = $('wf-editor');
   if (editor) editor.inert = true;
+  let conflict = false;
   try {
-    const result = await api('workflow/'+op, body);
+    let result;
+    try {
+      result = await api('workflow/'+op, body);
+    } catch (err) {
+      // The server rejects a stale revision. Load the current version before deciding.
+      const target = op === 'save' ? body.workflow?.id : body.id;
+      if (!['save','run','delete'].includes(op) || !target || target !== wfDraft?.id) throw err;
+      await refresh(true);
+      if (!wfStale()) throw err;
+      conflict = true;
+      return;
+    }
     if (op === 'save') {
       wfSelect(result.workflow);
       toast('Workflow saved.');
     }
     if (op === 'delete') wfDraft = undefined;
     if (op === 'run') wfHistory();
+    if (result?.committed) toast('Stopped. A desktop action had already been sent and may still open.');
     await refresh(true);
   } finally {
     wfBusy = false;
     if (editor) editor.inert = false;
+    if (conflict) {
+      wfRedraw();
+      wfConflict();
+    }
   }
+}
+function wfStaleGuard() {
+  if (!wfStale()) return false;
+  wfConflict();
+  return true;
 }
 async function workflowAction(action, id) {
   if (wfBusy) return;
@@ -325,16 +417,38 @@ async function workflowAction(action, id) {
     return wfCommit('approve', {id:key, token});
   }
   if (action === 'stop') return wfCommit('stop',{id});
+  if (action === 'conflict') return wfConflict();
+  if (action === 'reload') {
+    const saved = wfServer();
+    close();
+    if (!saved) return;
+    wfSelect(saved, undefined);
+    return render(true);
+  }
+  if (action === 'copy') {
+    close();
+    wfReadCode();
+    const {id:ignored, revision:old, ...definition} = wfDraft;
+    const name = (definition.name.length > 73 ? definition.name.slice(0,73) : definition.name) + ' (copy)';
+    // A copy starts disabled so it cannot react to events before review.
+    return wfCommit('save',{workflow:{...definition, name, enabled:false}});
+  }
   if (action === 'code') {
-    const {id:ignored, ...definition} = wfDraft;
+    const {id:ignored, revision:old, ...definition} = wfDraft;
     if (wfJSON === null) wfJSON = JSON.stringify(definition,null,2);
     return wfRedraw();
   }
   if (action === 'visual') return wfReadCode();
-  if (action === 'delete') return wfConfirm('Delete this workflow?', 'This stops its active runs and removes its history.',
-    'Delete', () => wfCommit('delete',{id}));
+  if (action === 'delete') {
+    if (wfStaleGuard()) return;
+    const body = {id};
+    if (wfDraft?.id === id && wfDraft.revision !== undefined) body.revision = wfDraft.revision;
+    return wfConfirm('Delete this workflow?', 'This stops its active runs and removes its history.',
+      'Delete', () => wfCommit('delete',body));
+  }
   if (action === 'save') {
     wfReadCode();
+    if (wfStaleGuard()) return;
     if (!wfDraft.steps.length) return toast('Add at least one step.');
     const save = () => wfCommit('save',{workflow:wfDraft});
     if (wfDraft.enabled) return wfConfirm('Enable automatic runs?',
@@ -343,12 +457,15 @@ async function workflowAction(action, id) {
     return save();
   }
   if (action === 'run') {
+    if (wfStaleGuard()) return;
     if (wfDirty) return toast('Save your changes before running.');
-    if (wfDraft.steps.every(wfDesktopStep)) return wfCommit('run',{id:wfDraft.id});
+    // The revision makes the server refuse a run of steps this client has not shown.
+    if (wfDraft.steps.every(wfDesktopStep)) return wfCommit('run',{id:wfDraft.id, revision:wfDraft.revision});
     return wfRunDialog();
   }
   if (action === 'start') {
-    const body = {id:wfDraft.id};
+    if (wfStaleGuard()) return;
+    const body = {id:wfDraft.id, revision:wfRunRevision ?? wfDraft.revision};
     if ($('wf-file').value) body.file_id = $('wf-file').value;
     else body.input = $('wf-input').value;
     return wfCommit('run',body);

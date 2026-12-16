@@ -13,6 +13,7 @@ function inspectorTime(seconds) {
 
 function taskContext(job) {
   if (job.kind === 'download') return 'Model download';
+  if (job.kind === 'workflow') return 'Workflow · ' + display(job.model);
   const name = state.harnesses?.find((h) => h.id === job.harness)?.name || job.harness;
   return [name, display(job.model)].filter(Boolean).join(' · ');
 }
@@ -23,7 +24,7 @@ function jobRow(j) {
   return btn(
     'trace',
     j.id,
-    icon(j.kind === 'download' ? 'download' : 'chat') +
+    icon(j.kind === 'download' ? 'download' : j.kind === 'workflow' ? 'workflow' : 'chat') +
       `<div class="cut"><strong>${e(j.title)}</strong><small>${e(info)}</small>${
         p?.total ? `<progress aria-label="Download" max="${+p.total}" value="${+p.completed || 0}"></progress>` : ''
       }</div>${status(j)}${icon('chevron')}`,
@@ -133,11 +134,18 @@ function taskDetails(j) {
   const progress = p
     ? `<p>${e(p.status)} ${p.total ? fmt(p.completed || 0) + ' of ' + fmt(p.total) : ''}</p>`
     : '';
+  // Workflow activity records use chat for the parent run ID. Drafting
+  // and helper calls can have a record without a stoppable workflow run.
+  const workflow = j.kind === 'workflow';
+  const run = workflow && state.workflows?.runs?.find(r => r.id === j.chat);
+  const canStopRun = run && ['queued', 'retry', 'running', 'approval'].includes(run.status);
   const actions = [
     j.status === 'approval' ? btn('review', j.id, 'Review request', 'primary') : '',
-    j.kind === 'chat' ? btn('chat', j.chat, 'Open chat', 'border') : btn('tab', 'library', 'Models', 'border'),
+    workflow ? btn('wf-history', '', 'Workflow runs', 'border')
+      : j.kind === 'chat' ? btn('chat', j.chat, 'Open chat', 'border') : btn('tab', 'library', 'Models', 'border'),
     events.some((v) => v.asset) ? btn('tab', 'data', 'Data map', 'border') : '',
-    active(j) && j.status !== 'stopping'
+    workflow && active(j) && canStopRun ? btn('wf-stop', run.id, 'Stop workflow', 'delete') : '',
+    !workflow && active(j) && j.status !== 'stopping'
       ? btn('stop', j.id, j.status === 'approval' ? 'Decline' : 'Stop', 'delete') : '',
   ];
   return `<div class="inspector-title"><strong>${e(j.title || j.question)}</strong>${status(j)}</div>
@@ -228,9 +236,11 @@ function fileHistory(events) {
   }
   const rows = [...tasks.values()].map((v) => {
     const known = state.jobs.some((j) => j.id === v.job) || turns.some((j) => j.id === v.job);
-    const access = v.action === 'outbound' ? 'Read locally · Cloud attempt' : 'Read locally';
-    return btn(known ? 'trace' : 'chat', known ? v.job : v.chat,
-      icon(known ? 'pulse' : 'chat') +
+    const access = v.action === 'write' ? 'Saved locally'
+      : v.action === 'outbound' ? 'Read locally · Cloud attempt' : 'Read locally';
+    const workflow = v.kind === 'workflow';
+    return btn(known ? 'trace' : workflow ? 'wf-history' : 'chat', known ? v.job : workflow ? '' : v.chat,
+      icon(known ? 'pulse' : workflow ? 'workflow' : 'chat') +
       `<div class="cut"><strong>${e(v.title)}</strong><small>${access} · ${e(display(v.model))} · ${e(inspectorTime(v.created))}</small></div>` +
       icon('chevron'), 'row inspector-row');
   });

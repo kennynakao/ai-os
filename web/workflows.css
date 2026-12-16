@@ -22,6 +22,13 @@
 .wf-current .svg { color:var(--warm) }
 .wf-menu i { width:6px; height:6px; border-radius:50%; flex:none; margin-left:auto; background:#a2e1c8 }
 #wf-picker { display:none }
+/* Wrapper lets polling refresh the menu without changing the grid. */
+#wf-nav { display:contents }
+.wf-stale { margin:0; padding:10px 17px; background:#4a3a1c; color:#f4dfb6; display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.wf-diff { width:100%; border-collapse:collapse; font-size:13px; margin:8px 0 14px }
+.wf-diff th, .wf-diff td { text-align:left; padding:5px 8px; border-bottom:1px solid #ffffff1a; vertical-align:top; overflow-wrap:anywhere }
+.wf-diff tr.wf-changed td { background:#4a3a1c }
+.wf-gone { display:block; color:var(--dim) }
 #wf-editor { border:1px solid #ffffff21; border-radius:18px; overflow:hidden; background:#272727; min-width:0 }
 .wf-bar, .wf-foot { padding:12px 17px; justify-content:space-between }
 .wf-bar input[type=text] {

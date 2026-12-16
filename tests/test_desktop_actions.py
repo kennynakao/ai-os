@@ -118,6 +118,36 @@ class DesktopActions(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             actions.execute(step, approved=True)
 
+    @patch.object(actions, "available", return_value=True)
+    @patch.object(actions.subprocess, "Popen")
+    @patch.object(actions.socket, "getaddrinfo", return_value=[answer("1.1.1.1")])
+    def test_stop_after_slow_lookup_cancels_dispatch(self, resolve, start, guest):
+        order = []
+        resolve.side_effect = lambda *a, **k: order.append("lookup") or [answer("1.1.1.1")]
+
+        def stopped():
+            order.append("gate")
+            return False
+
+        with self.assertRaises(actions.Cancelled):
+            actions.execute(WEB, approved=True, commit=stopped)
+        self.assertEqual(order, ["lookup", "gate"])
+        start.assert_not_called()
+        for refused in (None, 1, "yes"):
+            with self.assertRaises(actions.Cancelled):
+                actions.execute({"action": "open_app", "app": "editor"}, approved=True,
+                                commit=lambda: refused)
+        start.assert_not_called()
+        self.assertIn("Requested", actions.execute(WEB, approved=True, commit=lambda: True))
+        start.assert_called_once()
+
+    @patch.object(actions, "available", return_value=True)
+    @patch.object(actions.subprocess, "run")
+    def test_focus_checks_the_gate_before_the_helper(self, run, guest):
+        with self.assertRaises(actions.Cancelled):
+            actions.execute({"action": "focus_app", "app": "chat"}, approved=True, commit=lambda: False)
+        run.assert_not_called()
+
     def test_window_matching_uses_actual_xfce_titles(self):
         for app, group, title in (("files", "thunar", "ai - Thunar"), ("chat", "chromium", "New chat · AI OS"),
                                   ("monitor", "chromium", "Device Monitor · AI OS"),

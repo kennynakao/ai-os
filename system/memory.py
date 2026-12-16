@@ -1,5 +1,7 @@
 """One opt-in context note per workspace, isolated from sync, prefs and search."""
 
+import sqlite3
+
 LIMIT = 1200
 
 
@@ -42,13 +44,18 @@ class Memory:
         if enabled and not text:
             raise ValueError("Add a note before turning on local context.")
 
-        with self.store.connect() as db:
-            # Retain the version after erasure. An older device must not be
-            # able to restore the previous note by saving a stale editor.
-            updated = db.execute(
-                """UPDATE workspace_context SET note=?, enabled=?, version=version+1
-                   WHERE id=1 AND version=?""", (text, enabled, version)
-            )
-            if not updated.rowcount:
-                raise ValueError("This note changed elsewhere. Copy your edits and reopen Context.")
-            return self._read(db)
+        try:
+            with self.store.connect() as db:
+                # Retain the version after erasure. An older device must not be
+                # able to restore the previous note by saving a stale editor.
+                updated = db.execute(
+                    """UPDATE workspace_context SET note=?, enabled=?, version=version+1
+                       WHERE id=1 AND version=?""", (text, enabled, version)
+                )
+                if not updated.rowcount:
+                    raise ValueError("This note changed elsewhere. Copy your edits and reopen Context.")
+                return self._read(db)
+        except (OSError, sqlite3.Error):
+            # The vault publishes a snapshot only after a complete transaction.
+            raise ValueError("Could not save the note on this device. The saved note was left "
+                             "unchanged. Check free space and try again.") from None

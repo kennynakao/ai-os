@@ -99,5 +99,68 @@ const input = (dataset,value,id) => handlers.input({target:{dataset,value,id}});
   assert.deepEqual(calls[2],['workflow/approve',{id:'run',token:'first'}]);
   box.workflowSync();
   assert($('wf-runs').innerHTML.includes('run.second'));
+
+  // Another device changed a saved workflow that this client has open.
+  const key = 'c'.repeat(32);
+  const saved = rev => ({id:key, revision:rev, name:'Copy file', enabled:false, trigger:'manual', match:'',
+    model:'auto', steps:[{action:'summarize'},{action:'save', name: rev === 1 ? 'copy.md' : 'new-target.md'}]});
+  state.workflows.items = [saved(1)];
+  $('modal').open = false;
+  await act('load', key);
+  check('wfDraft.revision', 1);
+  state.workflows.items = [saved(2)];
+  box.workflowSync();
+  check('[wfDraft.revision, wfDraft.steps[1].name]', [2, 'new-target.md']);
+  assert($('wf-editor').innerHTML.includes('new-target.md'));
+
+  // With unsaved edits the client must not save, run or delete until reviewed.
+  input({wf:'name'}, 'Older rename');
+  state.workflows.items = [{...saved(2), revision:3, name:'Newest'}];
+  box.workflowSync();
+  assert($('wf-editor').innerHTML.includes('wf-stale'));
+  const before = calls.length;
+  for (const op of ['save','run','delete']) {
+    $('inside').innerHTML = '';
+    await act(op, key);
+    assert($('inside').innerHTML.includes('Save mine as a copy'), op);
+    assert($('inside').innerHTML.includes('Newest') && $('inside').innerHTML.includes('Older rename'));
+  }
+  assert.equal(calls.length, before);
+  await act('copy');
+  assert.equal(calls.length, before + 1);
+  const copy = calls.at(-1)[1].workflow;
+  assert.equal(calls.at(-1)[0], 'workflow/save');
+  assert.equal(copy.id, undefined);
+  assert.equal(copy.revision, undefined);
+  assert.equal(copy.enabled, false);
+  assert.equal(copy.name, 'Older rename (copy)');
+
+  // Reload shows the saved version. Runs carry the revision this client displayed.
+  state.workflows.items = [{...saved(2), revision:3, name:'Newest'}];
+  run('wfDraft = {...wfDraft, id:"' + key + '", revision:3}; wfDirty = false');
+  await act('reload');
+  check('[wfDraft.name, wfDraft.revision]', ['Newest', 3]);
+  await act('run');
+  $('wf-file').value = '';
+  $('wf-input').value = 'sample';
+  state.workflows.items = [{...saved(2), revision:4}];
+  await act('start');
+  assert.equal(calls.length, before + 1, 'stale run dialog must not start a run');
+  state.workflows.items = [{...saved(2), revision:3, name:'Newest'}];
+  await act('start');
+  assert.deepEqual(calls.at(-1), ['workflow/run', {id:key, revision:3, input:'sample'}]);
+
+  // Deleted results and runs waiting for the model are explained and stoppable.
+  state.workflows.runs = [
+    {id:'r1', status:'done', step:1, created:1, name:'n', source:'s', message:'Saved', file_id:'f'.repeat(32), result_status:'deleted'},
+    {id:'r2', status:'retry', step:0, created:2, name:'n', source:'s', message:'Waiting'},
+  ];
+  run('wfRunKey = ""');
+  $('modal').open = true;
+  $('wf-runs').innerHTML = '';
+  box.workflowSync();
+  const html = $('wf-runs').innerHTML;
+  assert(html.includes('Result unavailable') && !html.includes('View result'));
+  assert(html.includes('Stop'));
 })().catch(e=>{console.error(e);process.exitCode=1});
 """

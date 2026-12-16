@@ -822,14 +822,25 @@ async function action(a, id) {
   if (a.startsWith('orphan-')) return recoverDraft(a.slice(7));
   if (a.startsWith('delete-')) {
     const kind = a.split('-')[1];
+    // Workflow runs that will still read this file must be stopped first.
+    const users = kind === 'file'
+      ? (state.workflows?.runs || []).filter((r) => (r.sources || []).includes(id) &&
+          ['queued', 'retry', 'running', 'approval'].includes(r.status))
+      : [];
     if (
       !confirm(
         kind === 'chat'
           ? 'Delete this conversation and its activity history? Imported files will remain.'
-          : 'Delete the imported copy? Existing answers and access records will remain.',
+          : users.length
+            ? `${users.length} workflow run${users.length === 1 ? ' uses' : 's use'} this file. Stop ${users.length === 1 ? 'it' : 'them'} and delete the imported copy? Existing answers and access records will remain.`
+            : 'Delete the imported copy? Existing answers and access records will remain.',
       )
     )
       return;
+    if (users.length) {
+      const released = await api('workflow/release', { file_id: id });
+      if (released.committed) toast('A desktop action had already been sent and may still open.');
+    }
     await api('delete', { kind, id });
     attached = attached.filter((f) => f !== id);
     close();
