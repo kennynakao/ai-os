@@ -137,8 +137,8 @@ class PublishRecoveryTests(unittest.TestCase):
         with _failing_fsync(self.root):
             undone = self.files.revert(edited["backup"], edited["revision"])
         self.assertEqual((self.root / "note.txt").read_text(), "alpha")
-        self.assertIn("warning", undone)
-        self.assertEqual(_tickets(self.root), [undone["backup"]])
+        self.assertIn("Both versions", undone["warning"])
+        self.assertCountEqual(_tickets(self.root), [edited["backup"], undone["backup"]])
         # Redo checkpoint still works, and the used one cannot be replayed.
         with self.assertRaises(ValueError):
             self.files.revert(edited["backup"], edited["revision"])

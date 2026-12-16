@@ -452,7 +452,11 @@ class Files:
                         if not getattr(exc, "committed", False):
                             self._discard(redo, created)
                         raise
-                # The file is already reverted. Report, never raise, from here on.
+                # The file is already reverted. Keep both versions until the
+                # replacement is known to be durable across a power loss.
+                if warnings:
+                    warnings.append("Both versions are still in Trash.")
+                    return _report(dict(_file_info(path, data), backup=redo), warnings)
                 try:
                     _check(trash, ticket, record)
                     os.unlink(ticket, dir_fd=trash)
