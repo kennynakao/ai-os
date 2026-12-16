@@ -25,10 +25,20 @@ function wfStale() {
   const saved = wfServer();
   return saved !== undefined && (saved === null || (saved.revision ?? 0) > (wfDraft.revision ?? 0));
 }
+// Dialogs carry a unique marker so late responses can tell whether their dialog is still shown.
+let wfDialogSeq = 0;
+const wfDialogs = {};
+function wfMark(kind) {
+  return wfDialogs[kind] = kind + '-' + (++wfDialogSeq);
+}
+function wfShowing(token) {
+  return !!token && !!$('modal')?.open && String($('inside')?.innerHTML ?? '').includes(`data-wf-dialog="${token}"`);
+}
 function wfSummary(w) {
   if (!w) return ['Deleted'];
-  const step = s => wfActions[s.action] + (s.name ? ' → ' + s.name : s.url ? ' → ' + s.url :
-    s.app ? ' → ' + wfApps[s.app] : s.prompt ? ' → “' + s.prompt.slice(0,60) + '”' : '');
+  // Show complete values: a difference may be anywhere in a long prompt.
+  const step = s => (wfActions[s.action] ?? String(s.action)) + (s.name ? ' → ' + s.name : s.url ? ' → ' + s.url :
+    s.app ? ' → ' + (wfApps[s.app] ?? s.app) : s.prompt ? ' → “' + s.prompt + '”' : '');
   return [
     'Name: ' + w.name,
     'Trigger: ' + wfTriggers[w.trigger] + (w.match ? ' · ' + w.match : ''),
@@ -40,7 +50,14 @@ function wfSummary(w) {
 // Show both versions side by side, then offer reload or save a copy.
 function wfConflict() {
   const saved = wfServer();
-  const mine = wfSummary(wfDraft), theirs = wfSummary(saved);
+  // While Code is open the hook JSON is the user's version, not the last visual draft.
+  let mine;
+  try {
+    mine = wfSummary(wfJSON === null ? wfDraft : wfParseCode());
+  } catch (err) {
+    mine = ['Hook JSON has errors: ' + err.message];
+  }
+  const theirs = wfSummary(saved);
   const rows = Array.from({length: Math.max(mine.length, theirs.length)}, (_, i) => {
     const changed = mine[i] !== theirs[i];
     return `<tr${changed ? ' class="wf-changed"' : ''}><td>${e(theirs[i] ?? '')}</td><td>${e(mine[i] ?? '')}</td></tr>`;
@@ -60,10 +77,12 @@ function wfSelect(source, template) {
   wfJSON = null;
   wfDirty = false;
 }
-function wfOpen(source, template) {
+// dirty marks an unsaved draft that would be costly to recreate, such as one written by a model.
+function wfOpen(source, template, dirty = false) {
   if (wfDirty) return wfConfirm('Discard unsaved changes?', 'Opening another workflow will replace this draft.',
-    'Discard', () => { wfDirty = false; return wfOpen(source, template); });
+    'Discard', () => { wfDirty = false; return wfOpen(source, template, dirty); });
   wfSelect(source, template);
+  wfDirty = dirty;
   close();
   if (view !== 'workflows') return go('workflows');
   render(true);
@@ -75,12 +94,16 @@ function wfOptions(options, value) {
   return Object.entries(options).map(([key, label]) =>
     `<option value="${e(key)}"${key === value ? ' selected' : ''}>${e(label)}</option>`).join('');
 }
+// Installed local model names from the latest poll.
+const wfInstalled = () => (state.inventory?.models || []).map(m => m.name);
 function wfModels(selected) {
   const models = new Map([['auto','Auto · on device']]);
-  for (const {name} of state.inventory.models) models.set(name, name);
+  for (const name of wfInstalled()) if (name !== 'auto') models.set(name, name);
   if (selected && !models.has(selected)) models.set(selected, selected + ' · unavailable');
   return wfOptions(Object.fromEntries(models), selected);
 }
+const wfModelKey = () => JSON.stringify(state.inventory.models.map(m => m.name));
+let wfShownModels = '', wfDescribeModels = '', wfRunFiles = '';
 function wfMenu() {
   const {items, templates} = wfData();
   const row = (w, key, on) => btn('wf-load', key,
@@ -160,7 +183,7 @@ function wfStep(step, i) {
   const {action} = step, w = wfDraft;
   const field = (key, label, placeholder, max) =>
     `<input type="text" data-wf="${key}" data-step="${i}" maxlength="${max}" aria-label="${label}" placeholder="${placeholder}" value="${e(step[key])}">`;
-  const detail = wfModelStep(step) ? `<select aria-label="Local model for this workflow" data-wf="model">${wfModels(w.model)}</select>`
+  const detail = wfModelStep(step) ? `<select aria-label="Local model for all AI steps in this workflow" title="Used by every AI step in this workflow" data-wf="model">${wfModels(w.model)}</select>`
     : action === 'save' ? field('name','Output file name','result.md',128)
     : action === 'open_url' ? field('url','Page URL','https://…',2048)
     : `<select data-wf="app" data-step="${i}" aria-label="App">${wfOptions(wfApps,step.app)}</select>`;
@@ -176,6 +199,7 @@ function wfStep(step, i) {
 }
 function wfEditor() {
   const w = wfDraft, code = wfJSON !== null;
+  if (!code) wfShownModels = wfModelKey();
   const warning = (w.steps.some(wfDesktopStep) && !wfData().desktop
     ? '<p>Open the virtual desktop to use browser and app actions.</p>' : '') +
     (w.steps.some(wfModelStep) && !state.inventory.models.length
@@ -219,6 +243,19 @@ function workflowScreen() {
 function wfRedraw() {
   $('wf-editor').innerHTML = wfEditor();
 }
+// Repaint for background changes, keeping the field being edited focused with its caret.
+function wfRepaint() {
+  const editor = $('wf-editor'), active = document.activeElement;
+  const spot = active && editor.contains?.(active) && active.dataset?.wf ? {
+    wf:active.dataset.wf, step:active.dataset.step, start:active.selectionStart, end:active.selectionEnd,
+  } : null;
+  wfRedraw();
+  if (!spot) return;
+  const field = editor.querySelector?.(`[data-wf="${spot.wf}"]` + (spot.step === undefined ? '' : `[data-step="${spot.step}"]`));
+  if (!field) return;
+  field.focus();
+  if (typeof spot.start === 'number') try { field.setSelectionRange(spot.start, spot.end); } catch {}
+}
 function wfDefaults(action) {
   switch (action) {
     case 'save': return {action, name:'result.md'};
@@ -233,6 +270,15 @@ function wfUpdate(target) {
   if (target.id === 'wf-json') wfJSON = target.value;
   else if (key) {
     const value = target.type === 'checkbox' ? target.checked : target.value;
+    if (key === 'model') {
+      // Re-selecting the current model is not an edit.
+      if (value === wfDraft.model) return;
+      // An option painted before a model was removed must not become the saved model.
+      if (value !== 'auto' && !wfInstalled().includes(value)) {
+        toast('That model is no longer installed. Choose Auto or an installed model.');
+        return wfRedraw();
+      }
+    }
     if (key === 'action') wfDraft.steps[step] = wfDefaults(value);
     else (step === undefined ? wfDraft : wfDraft.steps[step])[key] = value;
     if (key === 'trigger') {
@@ -254,14 +300,20 @@ document.addEventListener('change', ({target}) => {
   } else if (target.id === 'wf-file') $('wf-input').disabled = !!target.value;
   else if (target.tagName === 'SELECT') wfUpdate(target);
 });
-function wfReadCode() {
-  if (wfJSON === null) return;
+// Parse the hook JSON into a draft without changing the editor. Throws if Visual could not show it truthfully.
+function wfParseCode() {
   const parsed = JSON.parse(wfJSON);
   const owns = (dict, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(dict, key);
-  if (!parsed || !owns(wfTriggers, parsed.trigger) || !Array.isArray(parsed.steps) ||
-      parsed.steps.length > 8 || parsed.steps.some(s => !s || !owns(wfActions, s.action)) ||
+  const text = v => v === undefined || typeof v === 'string';
+  const stepOk = s => s && typeof s === 'object' && owns(wfActions, s.action) &&
+    text(s.name) && text(s.url) && text(s.prompt) &&
+    (!['open_app','focus_app'].includes(s.action) || owns(wfApps, s.app));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !owns(wfTriggers, parsed.trigger) ||
+      !Array.isArray(parsed.steps) || parsed.steps.length > 8 || !parsed.steps.every(stepOk) ||
       (parsed.enabled !== undefined && typeof parsed.enabled !== 'boolean'))
-    throw new Error('Check the trigger, enabled flag and step actions.');
+    throw new Error('Check the trigger, enabled flag, step actions and apps.');
+  if (!text(parsed.name) || !text(parsed.match) || !text(parsed.model) || parsed.model === '')
+    throw new Error('The name, match and model must be text. Use "auto" or an installed model name.');
   // Never import a saved ID or revision from pasted JSON.
   delete parsed.id;
   delete parsed.revision;
@@ -269,8 +321,13 @@ function wfReadCode() {
     parsed.id = wfDraft.id;
     parsed.revision = wfDraft.revision;
   }
-  wfDraft = {...wfNew(), ...parsed};
-  if (wfDraft.trigger === 'manual') wfDraft.enabled = false;
+  const draft = {...wfNew(), ...parsed};
+  if (draft.trigger === 'manual') draft.enabled = false;
+  return draft;
+}
+function wfReadCode() {
+  if (wfJSON === null) return;
+  wfDraft = wfParseCode();
   wfJSON = null;
   wfRedraw();
 }
@@ -286,12 +343,14 @@ function wfLocalTemplate(instruction) {
   const action = match[1] === 'focus' ? 'focus_app' : 'open_app';
   return {...wfNew(), name:instruction.slice(0,80), steps:apps.map(app => ({action, app}))};
 }
+const wfDraftModels = () =>
+  (state.inventory.models.length ? wfModels('auto') : '') + '<option value="">Built-in templates</option>';
 function wfDescribe() {
-  modal('Describe a workflow', `<div class="wf-dialog">
+  wfDescribeModels = wfModelKey();
+  modal('Describe a workflow', `<div class="wf-dialog" data-wf-dialog="${wfMark('describe')}">
     <p>Start with a template or let a local model write the hook. You can edit the steps before saving.</p>
     <textarea rows="3" id="wf-request" maxlength="1600" aria-label="Describe your workflow" placeholder="Open browser and editor"></textarea>
-    <select id="wf-model" aria-label="Draft with">${state.inventory.models.length ? wfModels('auto') : ''}
-      <option value="">Built-in templates</option></select>
+    <select id="wf-model" aria-label="Draft with">${wfDraftModels()}</select>
     <p>Try “Open browser and editor” or “Review on save”. Desktop actions ask for approval each time.</p>
     <p role="alert" id="wf-error"></p>
     <div class="buttons">${wfButton('generate','Create draft','primary')}</div>
@@ -313,7 +372,8 @@ async function wfGenerate() {
     if (field === $('wf-request') && $('modal').open) {
       const draft = {...rule, enabled:false};
       delete draft.id;
-      await wfOpen(draft);
+      // A model-written draft is unsaved work: replacing it later asks first.
+      await wfOpen(draft, undefined, !!model);
     }
   } catch (err) {
     if (field !== $('wf-request') || !$('modal').open) return;
@@ -324,18 +384,40 @@ async function wfGenerate() {
     button.textContent = 'Create draft';
   }
 }
-let wfRunRevision;
-function wfRunDialog() {
+const wfBytes = n => !Number.isFinite(n) ? '' : n < 1024 ? n + ' B'
+  : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+const wfFilesKey = () => JSON.stringify(state.files.map(f => [f.id, f.name, f.created, f.size]));
+// Files with the same name are told apart by date and size, then by ID if still identical.
+function wfFileOptions() {
+  const count = (list, key) => list.filter(x => x === key).length;
+  const names = state.files.map(f => f.name);
+  const labels = state.files.map(f => count(names, f.name) < 2 ? f.name : [f.name,
+    Number.isFinite(f.created) ? new Date(1000*f.created).toLocaleString() : '', wfBytes(f.size)].filter(Boolean).join(' · '));
+  return '<option value="">Use sample text</option>' + state.files.map((f, i) =>
+    `<option value="${e(f.id)}">${e(count(labels, labels[i]) < 2 ? labels[i] : labels[i] + ' · ' + String(f.id).slice(0,8))}</option>`).join('');
+}
+// Choose a file only if it still exists. A missing value would leave the select blank.
+function wfPickFile(id) {
+  const select = $('wf-file');
+  select.value = id && state.files.some(f => f.id === id) ? id : '';
+  $('wf-input').disabled = !!select.value;
+}
+let wfRunTarget;
+function wfRunDialog(notice = '', inputs) {
   // Run only the revision shown when this dialog opened, even if the editor reloads meanwhile.
-  wfRunRevision = wfDraft.revision;
-  modal('Run ' + wfDraft.name, `<div class="wf-dialog">
+  wfRunTarget = {id:wfDraft.id, revision:wfDraft.revision};
+  wfRunFiles = wfFilesKey();
+  modal('Run ' + wfDraft.name, `<div class="wf-dialog" data-wf-dialog="${wfMark('run')}">
+    ${notice ? `<p role="alert">${e(notice)}</p><ul>${wfSummary(wfDraft).map(line => `<li>${e(line)}</li>`).join('')}</ul>` : ''}
     <p>Run once using a workspace file or sample text. Leave both empty for desktop shortcuts.</p>
-    <select id="wf-file" aria-label="Input file"><option value="">Use sample text</option>
-      ${state.files.map(f => `<option value="${e(f.id)}">${e(f.name)}</option>`).join('')}
-    </select>
+    <select id="wf-file" aria-label="Input file">${wfFileOptions()}</select>
     <textarea rows="4" id="wf-input" maxlength="6000" placeholder="Sample text" aria-label="Sample text"></textarea>
     <div class="buttons">${wfButton('start',icon('play')+'Run once','primary')}</div>
   </div>`);
+  if (inputs) {
+    $('wf-input').value = inputs.input;
+    wfPickFile(inputs.file);
+  }
 }
 function wfRunRows() {
   const {runs,warning} = wfData();
@@ -368,6 +450,23 @@ function workflowSync() {
       wfNavKey = navKey;
       $('wf-nav').outerHTML = wfMenu();
     }
+    // A model finished installing or was removed: refresh model choices and warnings, keeping the draft.
+    // Code shows no model choices; switching back to Visual repaints them.
+    if (wfJSON === null && wfModelKey() !== wfShownModels) {
+      const picks = $('wf-editor').querySelectorAll?.('select[data-wf="model"]') || [];
+      if (![...picks].includes(document.activeElement)) {
+        // Keep a user's open picker intact. Repaint the whole editor only
+        // if the installation warning also has to be added or removed.
+        if (!picks.length || !state.inventory.models.length || wfShownModels === '[]') wfRepaint();
+        else {
+          for (const select of picks) {
+            select.innerHTML = wfModels(wfDraft.model);
+            select.value = wfDraft.model;
+          }
+          wfShownModels = wfModelKey();
+        }
+      }
+    }
     const saved = wfServer();
     if (wfStale()) {
       if (saved && !wfDirty && wfJSON === null) {
@@ -389,6 +488,21 @@ function workflowSync() {
       $('wf-runs').innerHTML = wfRunRows();
     }
   }
+  // Keep open dialogs' choices current without losing what the user picked or typed.
+  const pick = (select, value) => Array.from(select.options || []).some(o => o.value === value);
+  if (wfShowing(wfDialogs.run) && wfFilesKey() !== wfRunFiles) {
+    wfRunFiles = wfFilesKey();
+    const chosen = $('wf-file').value;
+    $('wf-file').innerHTML = wfFileOptions();
+    wfPickFile(chosen);
+  }
+  const drafter = wfShowing(wfDialogs.describe) && $('wf-model');
+  if (drafter && !drafter.disabled && wfModelKey() !== wfDescribeModels) {
+    wfDescribeModels = wfModelKey();
+    const chosen = drafter.value;
+    drafter.innerHTML = wfDraftModels();
+    if (pick(drafter, chosen)) drafter.value = chosen;
+  }
 }
 function wfHistory() {
   wfRunKey = '';
@@ -403,7 +517,9 @@ function wfConfirm(title, description, label, callback) {
     Promise.resolve(callback()).catch(fail);
   },{once:true});
 }
-async function wfCommit(op, body) {
+// canShow reports whether a run may still open its result dialog, so a late response never
+// replaces a dialog the user opened meanwhile.
+async function wfCommit(op, body, canShow = () => true) {
   if (wfBusy) return;
   wfBusy = true;
   const editor = $('wf-editor');
@@ -427,7 +543,10 @@ async function wfCommit(op, body) {
       toast('Workflow saved.');
     }
     if (op === 'delete') wfDraft = undefined;
-    if (op === 'run') wfHistory();
+    if (op === 'run') {
+      if (canShow()) wfHistory();
+      else toast('Workflow started. Open Runs to follow it.');
+    }
     if (result?.committed) toast('Stopped. A desktop action had already been sent and may still open.');
     await refresh(true);
   } finally {
@@ -435,7 +554,8 @@ async function wfCommit(op, body) {
     if (editor) editor.inert = false;
     if (conflict) {
       wfRedraw();
-      wfConflict();
+      if (canShow()) wfConflict();
+      else toast('Nothing ran. This workflow changed on another device. Review the changes in the editor.');
     }
   }
 }
@@ -506,15 +626,27 @@ async function workflowAction(action, id) {
     if (wfStaleGuard()) return;
     if (wfDirty) return toast('Save your changes before running.');
     // The revision makes the server refuse a run of steps this client has not shown.
-    if (wfDraft.steps.every(wfDesktopStep)) return wfCommit('run',{id:wfDraft.id, revision:wfDraft.revision});
+    if (wfDraft.steps.every(wfDesktopStep))
+      return wfCommit('run',{id:wfDraft.id, revision:wfDraft.revision}, () => !$('modal').open);
     return wfRunDialog();
   }
   if (action === 'start') {
     if (wfStaleGuard()) return;
-    const body = {id:wfDraft.id, revision:wfRunRevision ?? wfDraft.revision};
-    if ($('wf-file').value) body.file_id = $('wf-file').value;
-    else body.input = $('wf-input').value;
-    return wfCommit('run',body);
+    const inputs = {file:$('wf-file').value, input:$('wf-input').value}, target = wfRunTarget;
+    if (target && (target.id !== wfDraft.id || target.revision !== wfDraft.revision)) {
+      // The editor reloaded a newer revision while this dialog was open. Show it before running.
+      if (target.id !== wfDraft.id || wfDirty) {
+        close();
+        return toast('Nothing ran. The workflow changed. Choose Run again.');
+      }
+      return wfRunDialog('Nothing ran. This workflow was updated on another device after you opened this dialog. ' +
+        'Check the current steps, then choose Run once again.', inputs);
+    }
+    const body = {id:wfDraft.id, revision:wfDraft.revision};
+    if (inputs.file) body.file_id = inputs.file;
+    else body.input = inputs.input;
+    const token = wfDialogs.run;
+    return wfCommit('run', body, () => wfShowing(token));
   }
   if (action === 'add') return modal('Add a step', '<p>Each step receives the previous result.</p><div class="panel">' +
     Object.entries(wfActions).map(([key,title]) => btn('wf-append',key,icon(wfGlyphs[key])+title,'row')).join('') + '</div>');

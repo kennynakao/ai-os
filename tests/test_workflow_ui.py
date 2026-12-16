@@ -13,6 +13,13 @@ class WorkflowUITests(unittest.TestCase):
                                 cwd=Path(__file__).resolve().parents[1] / "web")
         self.assertIn("client assertions complete", result.stdout)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is optional")
+    def test_dialogs_follow_background_changes(self):
+        result = subprocess.run(["node", "-e", BACKGROUND], text=True, capture_output=True, timeout=15,
+                                cwd=Path(__file__).resolve().parents[1] / "web")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("background assertions complete", result.stdout)
+
 
 CLIENT = r"""
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
@@ -108,6 +115,10 @@ const input = (dataset,value,id) => handlers.input({target:{dataset,value,id}});
   state.workflows.items = [saved(1)];
   $('modal').open = false;
   await act('load', key);
+  // The open draft was written by a model, so replacing it asks first.
+  assert.equal(run('wfDraft.id'), undefined);
+  assert($('inside').innerHTML.includes('Discard'));
+  $('wf-confirm').click();
   check('wfDraft.revision', 1);
   state.workflows.items = [saved(2)];
   box.workflowSync();
@@ -184,5 +195,114 @@ const input = (dataset,value,id) => handlers.input({target:{dataset,value,id}});
   assert.deepEqual(calls.at(-1), ['workflow/inbox', {name:'code.js',content:'ab'}]);
   assert($('inside').innerHTML.includes('wf-runs'));
   console.log("client assertions complete");
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+
+# Revisions, files and models that change while a dialog is open, and late run responses.
+BACKGROUND = r"""
+const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+const elements = {}, handlers = {}, calls = [];
+const $ = id => elements[id] ??= {
+  id, dataset:{}, focus(){}, querySelector(){}, classList:{toggle(){}}, addEventListener(type, fn){this[type] = fn},
+};
+const key = 'd'.repeat(32), fileA = 'a'.repeat(32), fileB = 'b'.repeat(32);
+const summarize = name => [{action:'summarize'},{action:'save',name}];
+const rule = (revision, steps) => ({id:key, revision, name:'Summarize', enabled:false, trigger:'manual', model:'auto', steps});
+const state = {
+  files:[{id:fileA, name:'notes.md', created:0, size:10}], inventory:{models:[]},
+  workflows:{items:[rule(1, summarize('out.md'))], templates:[], runs:[], desktop:true, folder:'/home/ai/Workflows/Inbox'}
+};
+let gate = null;
+const box = {
+  TextDecoder, state, $, view:'workflows', icon:g=>'['+g+']',
+  btn:(cmd,id,text)=>'<button data-id="'+id+'">'+text+'</button>',
+  e:v=>String(v ?? '').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),
+  api:async (name,payload)=>{ calls.push([name,JSON.parse(JSON.stringify(payload))]); if (gate) await gate; return {}; },
+  document:{addEventListener:(type,fn)=>handlers[type]=fn},
+  close(){ $('modal').open=false }, modal(title, html){ $('modal').open=true; $('inside').innerHTML=html },
+  toast(){}, render(){}, refresh(){}, active:()=>true, status:()=>'', fail:e=>{throw e},
+};
+vm.createContext(box);
+const run = code => vm.runInContext(code, box);
+run(fs.readFileSync('workflows.js','utf8'));
+const act = box.workflowAction;
+const input = (dataset,value,id) => handlers.input({target:{dataset,value,id}});
+(async()=>{
+  box.workflowScreen();
+  box.wfRedraw();
+  box.workflowSync();
+
+  // A newer revision arrives while Run is open: nothing runs, the new steps are shown, the inputs stay.
+  await act('run');
+  $('wf-file').value = '';
+  $('wf-input').value = 'my sample';
+  state.workflows.items = [rule(2, summarize('out2.md'))];
+  box.workflowSync();
+  await act('start');
+  assert.equal(calls.length, 0);
+  assert($('inside').innerHTML.includes('updated on another device') && $('inside').innerHTML.includes('out2.md'));
+  assert.equal($('wf-input').value, 'my sample');
+  await act('start');
+  assert.deepEqual(calls.at(-1), ['workflow/run', {id:key, revision:2, input:'my sample'}]);
+  assert($('inside').innerHTML.includes('wf-runs'), 'A run started from a visible dialog shows its progress');
+
+  // The file list follows the workspace and keeps the chosen file while it exists.
+  await act('run');
+  $('wf-file').value = fileA;
+  state.files = [...state.files, {id:fileB, name:'new.md', created:0, size:5}];
+  box.workflowSync();
+  assert($('wf-file').innerHTML.includes('new.md'));
+  assert.equal($('wf-file').value, fileA);
+  assert.equal($('wf-input').disabled, true);
+  state.files = [state.files[1]];
+  box.workflowSync();
+  assert.equal($('wf-file').value, '');
+  assert.equal($('wf-input').disabled, false);
+
+  // Describe offers a model installed while it is open.
+  await act('draft');
+  state.inventory.models = [{name:'fresh:1b'}];
+  box.workflowSync();
+  assert($('wf-model').innerHTML.includes('fresh:1b'));
+  assert($('wf-editor').innerHTML.includes('fresh:1b'));
+
+  // A desktop-only run that completes after another dialog opened leaves that dialog alone.
+  state.workflows.items = [rule(3, [{action:'open_app', app:'browser'}])];
+  box.workflowSync();
+  assert.equal(run('wfDraft.revision'), 3);
+  box.close();
+  let release;
+  gate = new Promise(resolve => release = resolve);
+  const pending = act('run');
+  box.modal('Other', 'Other work');
+  release();
+  await pending;
+  gate = null;
+  assert.equal(calls.at(-1)[0], 'workflow/run');
+  assert.equal($('inside').innerHTML, 'Other work');
+  box.close();
+  await act('run');
+  assert($('inside').innerHTML.includes('wf-runs'));
+
+  // Code accepts a model that is not installed, but not values Visual would show as something else.
+  await act('code');
+  input({}, JSON.stringify({name:'x', trigger:'manual', model:'missing:1b', steps:[{action:'summarize'}]}), 'wf-json');
+  await act('visual');
+  assert($('wf-editor').innerHTML.includes('missing:1b · unavailable'));
+  await act('code');
+  for (const bad of [{model:''}, {model:7}, {name:{}}, {steps:[{action:'prompt', prompt:5}]},
+                     {steps:[{action:'focus_app', app:'terminal'}]}]) {
+    input({}, JSON.stringify({name:'x', trigger:'manual', model:'auto', steps:[{action:'summarize'}], ...bad}), 'wf-json');
+    await assert.rejects(act('visual'), err => /Check the|must be text/.test(err.message), JSON.stringify(bad));
+    assert.equal(typeof run('wfJSON'), 'string');
+  }
+  // Review changes reports broken JSON instead of showing an older visual draft as the user's version.
+  input({}, '{', 'wf-json');
+  state.workflows.items = [rule(4, summarize('out4.md'))];
+  box.workflowSync();
+  await act('conflict');
+  assert($('inside').innerHTML.includes('Hook JSON has errors'));
+  assert($('inside').innerHTML.includes('out4.md'));
+  console.log("background assertions complete");
 })().catch(e=>{console.error(e);process.exitCode=1});
 """

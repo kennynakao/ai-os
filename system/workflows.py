@@ -192,8 +192,51 @@ def _run_key(parts):
 
 
 def _version(info):
-    """Identify one version of an inbox file."""
-    return (info.st_ino, info.st_mtime_ns, info.st_size)
+    """Identify one version of an inbox file by its metadata.
+
+    The change time is included because an in-place rewrite of the same size
+    may restore the modification time (cp -p, editors, os.utime), but every
+    write or utime call advances st_ctime, which callers cannot set.
+    """
+    return (info.st_ino, info.st_mtime_ns, info.st_size, info.st_ctime_ns)
+
+
+# File system timestamps come from a coarse clock. A file whose timestamps are
+# this close to the moment its version was recorded may be rewritten in the
+# same clock tick without any metadata change, so its content is compared too.
+RACY_NS = 2_000_000_000
+
+
+def _racy(key, at):
+    return max(key[1], key[3]) >= at - RACY_NS
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read(fd, name, info, key):
+    """Read one stable inbox file version. Return (outcome, data).
+
+    outcome is "ok", "retry" (the file is changing; keep it pending) or
+    "drop" (the file is gone or no longer the same plain file).
+    """
+    try:
+        handle = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+    except FileNotFoundError:
+        return "drop", None
+    with os.fdopen(handle, "rb") as f:
+        check = os.fstat(f.fileno())
+        if not stat.S_ISREG(check.st_mode) or not os.path.samestat(info, check) or check.st_nlink != 1:
+            return "drop", None
+        # The same file may be written between stat, open and read. Use only
+        # a version that stayed unchanged throughout.
+        if _version(check) != key:
+            return "retry", None
+        data = f.read(250001)
+        if _version(os.fstat(f.fileno())) != key or len(data) != key[2]:
+            return "retry", None
+    return "ok", data
 
 
 def _destination(step):
@@ -414,10 +457,13 @@ class Workflows:
                     sources = work["sources"] if work is not None and not work.get("derived") else []
                     # Keyed by the job record so Activity shows it. The engine's delete
                     # check refuses to remove a source file during this call.
-                    self.engine.active[job] = dict(plan=plan, model=model, stop=stop, chat=None,
-                                                   stream=True, workflow=True, partial="", progress=None,
-                                                   started=time.monotonic(),
-                                                   files=[{"id": f} for f in sources])
+                    helper = self.engine.active[job] = dict(
+                        plan=plan, model=model, stop=stop, chat=None, stream=True, workflow=True,
+                        partial="", progress=None, started=time.monotonic(),
+                        files=[{"id": f} for f in sources])
+                    if work is not None:
+                        # _stop releases these files while the slot stays reserved.
+                        work["helper"] = helper
                     break
             stop.wait(0.25)
             # The engine caches this briefly. Recheck installed models after waiting.
@@ -468,6 +514,8 @@ class Workflows:
         finally:
             with self.lock:
                 self.engine.active.pop(job, None)
+                if work is not None:
+                    work.pop("helper", None)
         self._finish(job, "done", "Local response ready.",
                      [("result", "Response kept in memory for the next workflow step.", None)],
                      usage, required=True)
@@ -654,6 +702,12 @@ class Workflows:
             self.queue = deque(w for w in self.queue if w is not work)
         committed = bool(work.get("committed"))
         self.live.pop(work["id"], None)
+        helper = work.pop("helper", None)
+        if helper is not None:
+            # A model call in flight keeps its slot until it returns, but its
+            # result is discarded, so it no longer needs its source files.
+            # Otherwise the engine refuses "Stop runs and delete".
+            helper["files"] = []
         # Drop the input so a later approval can never read deleted content.
         work["text"] = ""
         self._settle(work, "stopped", COMMITTED if committed else
@@ -673,17 +727,37 @@ class Workflows:
         while len(self._dispatched) > 4096:
             self._dispatched.popitem(last=False)
 
-    def _launch(self, rule, source, text, *, trigger, sources=(), key=None):
-        """Persist a run row, then queue it. Return the run ID, or None for a duplicate event."""
+    def _batched(self):
+        """True if this thread is inside a store batch that has not committed yet."""
+        return getattr(getattr(self.store, "_batch", None), "db", None) is not None
+
+    def _launch(self, rule, source, text, *, trigger, sources=(), key=None, pending=None):
+        """Persist a run row, then queue it. Return the run ID, or None for a duplicate event.
+
+        With pending, the caller holds an open store batch: the row is only
+        staged and appended to pending, and the caller must call
+        _activate(pending) after the batch commits. Nothing is queued, made
+        live or remembered for deduplication before the commit.
+        """
+        if pending is None:
+            if self._batched():
+                raise RuntimeError("Workflow runs are queued only after their rows are saved.")
+            pending = []
+            with self.store.connect():
+                run = self._launch(rule, source, text, trigger=trigger, sources=sources,
+                                   key=key, pending=pending)
+            self._activate(pending)
+            return run
         if self.closing.is_set():
             raise ValueError("The workspace is closing. Run this workflow after it restarts.")
         manual = key is None
-        if manual and sum(1 for w in self.live.values() if w["key"] is None) >= MAX_MANUAL:
+        staged = [p["work"] for p in pending if p["work"]]
+        if manual and sum(1 for w in [*self.live.values(), *staged] if w["key"] is None) >= MAX_MANUAL:
             raise ValueError("Finish or stop a workflow before starting another.")
         run = _run_key(key) if key else uid()
-        if run in self._dispatched:
+        if run in self._dispatched or any(p["run"] == run for p in pending):
             return None
-        full = len(self.live) >= MAX_LIVE
+        full = len(self.live) + len(staged) >= MAX_LIVE
         if full and manual:
             raise ValueError("Finish or stop a workflow before starting another.")
         status, message = ("skipped", FULL) if full else ("queued", "Waiting")
@@ -694,19 +768,29 @@ class Workflows:
             db.execute("""DELETE FROM workflow_runs WHERE id IN
                 (SELECT id FROM workflow_runs WHERE status IN ('done','failed','stopped','skipped')
                  ORDER BY created DESC LIMIT -1 OFFSET 40)""")
-        if key:
-            self._remember(run)
-        if not added or full:
-            return run if added else None
-        work = dict(id=run, rule=deepcopy(rule), step=0, stop=threading.Event(), text=text,
-                    sources=list(sources), source=source, trigger=trigger, key=key)
-        self.live[run] = work
-        self._enqueue(work)
-        return run
+        work = None
+        if added and not full:
+            work = dict(id=run, rule=deepcopy(rule), step=0, stop=threading.Event(), text=text,
+                        sources=list(sources), source=source, trigger=trigger, key=key)
+        pending.append(dict(run=run, key=key, work=work))
+        return run if added else None
 
-    def _enqueue(self, work):
+    def _activate(self, pending):
+        """After the rows in pending committed: remember their keys, then queue new runs."""
+        works = []
+        for item in pending:
+            if item["key"]:
+                self._remember(item["run"])
+            if item["work"]:
+                self.live[item["run"]] = item["work"]
+                works.append(item["work"])
+        if works:
+            self._enqueue(*works)
+
+    def _enqueue(self, *works):
         """Called under the lock."""
-        self.queue.append(work)
+        work = works[0]
+        self.queue.extend(works)
         if self.worker and not self.worker.is_alive():
             # A live worker clears this itself under the lock before exiting.
             self.worker = None
@@ -881,24 +965,29 @@ class Workflows:
     # ----- events -----------------------------------------------------------
 
     def _trigger(self, trigger, source, text, *, ref, sources=()):
-        """Launch every enabled matching rule. Return the new run IDs."""
-        errors, runs = [], []
-        for rule in list(self.rules.values()):
-            if not rule["enabled"] or rule["trigger"] != trigger:
-                continue
-            if trigger.startswith("file_") and not fnmatchcase(source, rule["match"] or "*"):
-                continue
-            try:
+        """Launch every enabled matching rule as one unit. Return the new run IDs.
+
+        All run rows are stored in one transaction. If any row cannot be
+        stored, nothing is queued and no deduplication key is kept, so a retry
+        dispatches every matching rule exactly once.
+        """
+        if self._batched():
+            # The rows would commit only with the caller's batch, after the
+            # runs had already been queued.
+            raise RuntimeError("Workflow runs are queued only after their rows are saved.")
+        matched = [rule for rule in self.rules.values()
+                   if rule["enabled"] and rule["trigger"] == trigger and
+                   (not trigger.startswith("file_") or fnmatchcase(source, rule["match"] or "*"))]
+        if not matched:
+            return []
+        runs, pending = [], []
+        with self.store.connect():
+            for rule in matched:
                 run = self._launch(rule, source, text, trigger=trigger, sources=sources,
-                                   key=[trigger, rule["id"], rule["revision"], ref])
-            except Exception as err:
-                errors.append(err)
-            else:
+                                   key=[trigger, rule["id"], rule["revision"], ref], pending=pending)
                 if run:
                     runs.append(run)
-        if errors:
-            # Rules that already succeeded are deduplicated if the caller retries.
-            raise errors[0]
+        self._activate(pending)
         return runs
 
     def imported(self, fid):
@@ -992,6 +1081,10 @@ class Workflows:
         finally:
             os.close(parent)
         try:
+            # _seen maps a name to [version, recorded_ns, content digest or None].
+            # The digest is of the last content dispatched or checked for this
+            # file, and is kept only while its identity, mtime and size match.
+            now = time.time_ns()
             current = {}
             for name in os.listdir(fd):
                 if name.startswith(".") or len(name) > 128:
@@ -1003,48 +1096,64 @@ class Workflows:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
                     continue
                 key = _version(info)
-                current[name] = key
-                if self._seen is not None and self._seen.get(name) != key:
+                old = self._seen.get(name) if self._seen is not None else None
+                record = current[name] = [key, now, old[2] if old and old[0][:3] == key[:3] else None]
+                if self._seen is not None and (old is None or old[0] != key):
                     self._changed[name] = key
+                    continue
+                eligible = 0 < info.st_size <= 250000 and any(
+                    r["enabled"] and r["trigger"] == "file_saved" and
+                    fnmatchcase(name, r["match"] or "*") for r in self.rules.values())
+                if name not in self._changed:
+                    # Same metadata. Compare content only while a same-tick
+                    # rewrite could still hide behind identical timestamps.
+                    if not eligible or not _racy(key, old[1] if old else now):
+                        continue
+                    outcome, data = _read(fd, name, info, key)
+                    if outcome != "ok":
+                        if old:
+                            record[1] = old[1]
+                        continue
+                    digest = _digest(data)
+                    if record[2] is None:
+                        record[2] = digest
+                    elif digest != record[2]:
+                        # Rewritten in place. Keep the previous digest so the
+                        # dispatch below recognizes this as new content.
+                        self._changed[name] = key
                     continue
                 # Keep the pending change until its run row is stored.
                 if self._changed.get(name) != key:
                     continue
-                if not 0 < info.st_size <= 250000 or not any(
-                        r["enabled"] and r["trigger"] == "file_saved" and
-                        fnmatchcase(name, r["match"] or "*") for r in self.rules.values()):
+                if not eligible:
+                    self._changed.pop(name, None)
+                    continue
+                # Dispatch only a version that stayed unchanged throughout the
+                # read; otherwise keep it pending and read it once it is stable.
+                outcome, data = _read(fd, name, info, key)
+                if outcome == "drop":
+                    self._changed.pop(name, None)
+                if outcome != "ok":
+                    continue
+                try:
+                    text = data.decode("utf-8")
+                    validate_upload(name, text)
+                except ValueError:
+                    self._changed.pop(name, None)
+                    continue
+                digest = _digest(data)
+                if record[2] == digest:
+                    # Only the change time moved (chmod, an identical rewrite).
                     self._changed.pop(name, None)
                     continue
                 try:
-                    handle = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
-                except FileNotFoundError:
-                    self._changed.pop(name, None)
-                    continue
-                with os.fdopen(handle, "rb") as f:
-                    check = os.fstat(f.fileno())
-                    if not stat.S_ISREG(check.st_mode) or not os.path.samestat(info, check) or check.st_nlink != 1:
-                        self._changed.pop(name, None)
-                        continue
-                    # The same file may be written between stat, open and read.
-                    # Dispatch only a version that stayed unchanged throughout;
-                    # otherwise keep it pending and read it once it is stable.
-                    if _version(check) != key:
-                        continue
-                    data = f.read(250001)
-                    if _version(os.fstat(f.fileno())) != key or len(data) != key[2]:
-                        continue
-                    try:
-                        text = data.decode("utf-8")
-                        validate_upload(name, text)
-                    except ValueError:
-                        self._changed.pop(name, None)
-                        continue
-                try:
-                    self._trigger("file_saved", name, text, ref=[name, *key])
+                    # The digest distinguishes same-metadata rewrites.
+                    self._trigger("file_saved", name, text, ref=[name, *key, digest])
                 except Exception:
                     # Retry on the next scan. Stored rules are deduplicated by version.
                     self.warning = "Could not queue an inbox file. It will be retried."
                     continue
+                record[2] = digest
                 self._changed.pop(name, None)
             self._seen = current
             self._changed = {k: v for k, v in self._changed.items() if k in current}
