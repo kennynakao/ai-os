@@ -35,6 +35,14 @@ class LocalAgentTests(unittest.TestCase):
     def step(self, action, proposal):
         return self.change(action, {"id": proposal["id"]})["turn"]
 
+    def test_bad_agent_folder_does_not_prevent_workspace_startup(self):
+        other = LocalAgent(self.agent.engine, self.agent.helper, self.agent.engine.store.home)
+        self.addCleanup(other.close)
+        for action in ("status", "plan"):
+            with self.assertRaisesRegex(ValueError, "AIOS_AGENT_ROOT"):
+                other.change(action, {})
+        self.assertIsNone(other.tools)
+
     def test_only_reviewed_arguments_once(self):
         turn = self.plan({"tool": "file_write"}, {"path": self.file.name, "text": "こんにちは"},
                          {"tool": "finish"}, {"answer": "Saved."})

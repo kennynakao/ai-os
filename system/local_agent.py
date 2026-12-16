@@ -42,7 +42,11 @@ class LocalAgent:
 
     def __init__(self, engine, helper, root=None):
         self.engine, self.helper = engine, helper
-        self.root = mcp_server.agent_root(root, engine.store.home)
+        try:
+            self.root = mcp_server.agent_root(root, engine.store.home)
+        except (OSError, RuntimeError, ValueError):
+            # A bad optional folder must not prevent chat or vault recovery.
+            self.root = None
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.tools = self.turn = None
@@ -189,6 +193,9 @@ class LocalAgent:
         if not self.lock.acquire(False):
             raise ValueError("A local step is in progress. Refresh in a moment.")
         try:
+            if self.root is None:
+                raise ValueError("Agent unavailable. Set AIOS_AGENT_ROOT to a dedicated absolute folder "
+                                 "outside app data, code and keys, then restart the workspace.")
             if self.stop.is_set():
                 raise ValueError("The workspace is shutting down.")
             if self.turn and time.monotonic() >= self.deadline:
