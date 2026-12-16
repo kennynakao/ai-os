@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from system import providers
 from system.__main__ import WorkspaceServer
 from system.engine import Engine
+from system.helper_setup import HelperSetup
+from system.local_agent import LocalAgent, OFFLINE
 
 
 class LocalServer(WorkspaceServer):
@@ -96,6 +98,13 @@ def exercise(seed, clients, rounds):
         server = stack.enter_context(LocalServer(0))
         server.engine = Engine(home/'workspace')
         stack.callback(lambda: server.engine.workflows.close())
+        root = home / 'Agent'
+        root.mkdir(mode=0o700)
+        source = root / 'original.txt'
+        source.write_bytes(b'Keep these exact bytes.\n')
+        helper = HelperSetup(home)  # Not started: no download or local model.
+        server.agent = LocalAgent(server.engine, helper, root)
+        stack.callback(lambda: server.agent.close())
         thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
         thread.start()
         stack.callback(thread.join, 2)
@@ -104,6 +113,19 @@ def exercise(seed, clients, rounds):
         preferences = post('settings', {'cloud': 'ask'})[1]
         for i in range(rounds):
             marker = 'private-note-%032x' % rng.getrandbits(128)
+            # Even when every client sees the same file action, one approval
+            # may execute it. Neither planning nor a losing click may write.
+            destination = root / ('copy%d.txt' % i)
+            plan = dict(model=OFFLINE, goal='Copy original.txt to ' + destination.name)
+            review = winner(race('agent/plan', [plan] * clients))['turn']
+            require(review['phase'] == 'review' and review['tool'] == 'file_copy', 'agent review missing')
+            require(not destination.exists(), 'agent acted without approval')
+            click = dict(id=review['id'])
+            done = winner(race('agent/approve', [click] * clients))['turn']
+            require(done['phase'] == 'done' and done['outcome'] == 'complete', 'agent copy did not finish')
+            require(source.read_bytes() == destination.read_bytes() == b'Keep these exact bytes.\n', 'bad copy')
+            post('agent/approve', click, (400,))
+            post('agent/cancel', dict(id=done['id']))
             # A one-use selection can be claimed by only one tab. It must
             # never become an imported attachment or part of a provider call.
             handoff = dict(text=marker, files=[dict(name='draft.txt', text=marker)])
@@ -168,8 +190,11 @@ def exercise(seed, clients, rounds):
                 winner(race('approve', [dict(key, digest=latest['digest'])] * clients))
             settle()
             require(len(calls) == i+1 and marker not in json.dumps(calls[-1]), 'cloud approval count or scope')
+            server.agent.close()
             server.engine.workflows.close()
             server.engine = Engine(home/'workspace')
+            server.agent = LocalAgent(server.engine, helper, root)
+            post('agent/approve', click, (400,))
             require(post('upload-many', replay)[1] == dict(ids=[fid], replayed=True), 'import restart replay')
             require(post('submit', intent)[1] == ref, 'restart replay')
             require(post('memory/get', {})[1] == note, 'restart lost context')
