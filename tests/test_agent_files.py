@@ -10,11 +10,21 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from system.agent_files import Files, LIMIT, TOOLS
+from system.agent_files import Files, LIMIT, TOOLS, _system_root
 
 
 @unittest.skipUnless(sys.platform in ("darwin", "linux"), "Needs POSIX directory descriptors")
 class AgentFilesTests(unittest.TestCase):
+    def test_dynamic_user_alias_only_accepts_exact_private_parent(self):
+        path = Path("/var/lib/ai-os-agent/files")
+        private = Path("/var/lib/private/ai-os-agent")
+        with patch("sys.platform", "linux"), patch.object(Path, "is_symlink", return_value=True):
+            with patch.object(Path, "resolve", return_value=private):
+                self.assertEqual(_system_root(path), private / "files")
+                self.assertEqual(_system_root(path / "x"), path / "x")
+            with patch.object(Path, "resolve", return_value=Path("/tmp/untrusted")):
+                self.assertEqual(_system_root(path), path)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

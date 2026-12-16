@@ -116,11 +116,22 @@ def _directory(path, parent=None):
     return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
 
 
-def _open_root(root):
-    """Pin each component. Allow only Apple's fixed /var and /tmp aliases."""
-    root = Path(root).expanduser().absolute()
+def _system_root(root):
+    """Translate only OS-managed aliases, never resolve links supplied by the model."""
     if sys.platform == "darwin" and root.parts[1:2] in (("var",), ("tmp",)):
-        root = Path("/private").joinpath(*root.parts[1:])
+        return Path("/private").joinpath(*root.parts[1:])
+    if sys.platform == "linux" and root == Path("/var/lib/ai-os-agent/files"):
+        # DynamicUser may expose this StateDirectory as a link. Only accept
+        # its fixed private destination, still using no-follow traversal there.
+        private = Path("/var/lib/private/ai-os-agent")
+        if root.parent.is_symlink() and root.parent.resolve() == private:
+            return private / "files"
+    return root
+
+
+def _open_root(root):
+    """Pin each component before using it."""
+    root = _system_root(Path(root).expanduser().absolute())
     if (root.anchor != "/" or ".." in root.parts
             or root in (Path.home().resolve(), *Path.home().resolve().parents)):
         raise ValueError("Choose a dedicated agent folder.")
