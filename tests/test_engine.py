@@ -95,6 +95,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.completed.get(timeout=5), ref["id"])
         self.assertEqual(self.job(ref)["status"], status)
 
+    def test_stale_turn_error_is_actionable_over_http(self):
+        fid = self.upload("test.txt", "a sapphire")
+        first = self.request("submit", {"prompt": "sapphire", "files": [fid]})
+        self.wait(first)
+        payload = dict(prompt="sapphire", files=[fid], expected_last_turn=first["id"], chat=first["chat"])
+        self.wait(self.request("submit", payload))
+        err = self.request("submit", payload, status=400)
+        self.assertEqual(err["code"], "stale_turn")
+        self.assertEqual(len(self.request("messages/" + first["chat"])), 2)
+
     def test_offline_search_trace_restart_and_deletion(self):
         self.catalog["online"] = False
         fid = self.upload("lab.txt", "Overview\nThe instrument uses a sapphire window.")

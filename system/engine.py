@@ -18,6 +18,10 @@ from .workflows import Workflows
 from .memory import Memory
 
 
+class StaleTurn(ValueError):
+    """The client is replying to a transcript that has since changed."""
+
+
 def checked(value):
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
         raise ValueError("Invalid identifier.")
@@ -56,6 +60,8 @@ class Engine:
         self.catalog = None
         self._monitor_revision = None
         self._monitor_usage = None
+        self._catalog_lock = threading.Lock()
+        self._catalog_sequence = 0
         self.last_check = 0
         # Final outcomes whose write failed. Retried, never re-run.
         self._unsettled = {}
@@ -63,11 +69,25 @@ class Engine:
         self.memory = Memory(self.store)
         self.workflows = Workflows(self)
 
+    def _invalidate_inventory(self):
+        # A scan started before an install or capability check may still return.
+        with self._catalog_lock:
+            self._catalog_sequence += 1
+            self.catalog = None
+
     def inventory(self, force=False):
-        if force or self.catalog is None or time.monotonic() - self.last_check > 12:
-            self.catalog = providers.inventory()
-            self.last_check = time.monotonic()
-        return self.catalog
+        with self._catalog_lock:
+            if not force and self.catalog is not None and time.monotonic() - self.last_check <= 12:
+                return self.catalog
+            self._catalog_sequence += 1
+            ticket = self._catalog_sequence
+        # Keep both the engine and catalog locks free while probing Ollama.
+        result = providers.inventory()
+        with self._catalog_lock:
+            if ticket == self._catalog_sequence:
+                self.catalog = result
+                self.last_check = time.monotonic()
+            return self.catalog if self.catalog is not None else result
 
     def monitor(self):
         """Status-only view for the device display. Never load conversation contents."""
@@ -249,10 +269,17 @@ class Engine:
         key = harness["id"]
         # Bind retries to the client intent, including file order and the *original*
         # blank chat ID. The chosen model and a new chat ID are server decisions.
+        expected = None
+        if "expected_last_turn" in body:
+            if not body.get("chat"):
+                raise ValueError("A follow-up needs an existing conversation.")
+            expected = checked(body["expected_last_turn"])
         receipt = None
         if "request_id" in body:
             identity = checked(body["request_id"])
             request = [body.get("chat") or "", prompt, body.get("model", "auto"), key, ids]
+            if expected is not None:
+                request.append(expected)
             digest = hashlib.sha256(json.dumps(request, separators=(",", ":")).encode()).hexdigest()
             receipt = (identity, digest)
         inventory = self.inventory()
@@ -262,6 +289,16 @@ class Engine:
                 previous = self.store.submission(*receipt)
                 if previous:
                     return previous
+            if expected is not None:
+                # Enforce the transcript the sender saw. Other clients can
+                # append or delete turns between rendering and clicking Send.
+                with self.store.connect() as db:
+                    latest = db.execute(
+                        "SELECT id FROM jobs WHERE chat=? AND kind='chat' ORDER BY created DESC,rowid DESC LIMIT 1",
+                        (chat,),
+                    ).fetchone()
+                if latest is None or latest["id"] != expected:
+                    raise StaleTurn("This conversation changed or was deleted. Review the latest messages and try again.")
             if any(w["chat"] == chat for w in self.active.values()):
                 raise ValueError("Finish or stop the previous turn first.")
             if len(self.active) >= 4:
@@ -482,7 +519,7 @@ class Engine:
                     log("download", "Following the download already running (" + entry.host + ").")
                     helper_setup.DOWNLOADS.run(entry, False, emit, stop)
                 answer = "Download complete."
-                self.last_check = 0
+                self._invalidate_inventory()
             elif model == "offline":
                 raise ValueError(
                     "Start Ollama and install a model, or attach a file for local text search."
@@ -563,13 +600,13 @@ class Engine:
                 )
                 # A failed capability check is cached by digest. Refresh the
                 # inventory afterwards either way, so Auto stops offering it.
-                self.last_check = 0
+                self._invalidate_inventory()
                 # tick keeps thermal and Stop checks running per chunk when
                 # visible streaming is off. Text is still buffered.
                 answer = providers.chat(model, messages, work["stream"], emit, stop,
                                         plan=plan, report=log, usage=usage,
                                         tick=lambda: emit(""))
-                self.last_check = 0
+                self._invalidate_inventory()
             with self.lock:
                 if stop.is_set():
                     raise InterruptedError()

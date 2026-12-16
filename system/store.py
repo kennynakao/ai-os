@@ -383,17 +383,19 @@ class Store:
                 for row in db.execute("""SELECT id,name,size,length(content) AS chars,
                        created FROM files ORDER BY created DESC""")
             ]
+            # Keep Stop and progress available for older work even after a
+            # burst of new jobs. Cloud approvals have a separate review list.
+            visible = """SELECT id FROM (SELECT id FROM jobs ORDER BY created DESC,rowid DESC LIMIT 200)
+                         UNION SELECT id FROM jobs WHERE status IN ('running','queued','stopping')"""
             jobs = [
                 dict(row)
-                for row in db.execute("""SELECT id,chat,model,status,kind,reason,created,
-               updated,substr(question,1,100) AS title FROM jobs
-               ORDER BY created DESC,rowid DESC LIMIT 200""")
+                for row in db.execute(f"""SELECT id,chat,model,status,kind,reason,created,
+                       updated,substr(question,1,100) AS title FROM jobs
+                       WHERE id IN ({visible}) ORDER BY created DESC,rowid DESC""")
             ]
             events = [
                 dict(row)
-                for row in db.execute("""SELECT * FROM events
-                WHERE job IN (SELECT id FROM jobs ORDER BY created DESC,rowid DESC LIMIT 200)
-                ORDER BY id""")
+                for row in db.execute(f"SELECT * FROM events WHERE job IN ({visible}) ORDER BY id")
             ]
         return dict(
             chats=chats,

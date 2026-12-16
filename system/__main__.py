@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from . import __version__, helper_setup, instance
 from .pqcrypto import CryptoError
 from .vault import VaultError
-from .engine import Engine, checked
+from .engine import Engine, StaleTurn, checked
 from .local_agent import LocalAgent
 from .handoff import Handoffs, MAX_WIRE_BYTES
 
@@ -130,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except (UnicodeError, json.JSONDecodeError, RecursionError):
             self.send({"error": "Invalid UTF-8 or JSON."}, 400)
+        except StaleTurn as error:
+            self.send({"error": str(error), "code": "stale_turn"}, 400)
         except ValueError as error:
             self.send({"error": str(error)}, 400)
         except Exception:
