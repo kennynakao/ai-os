@@ -7,7 +7,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -20,11 +19,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from system import providers
-from system.__main__ import Handler
+from system.__main__ import WorkspaceServer
 from system.engine import Engine
 
 
-class LocalServer(ThreadingHTTPServer):
+class LocalServer(WorkspaceServer):
     request_queue_size = 48
 
 
@@ -94,7 +93,7 @@ def exercise(seed, clients, rounds):
         stack.enter_context(patch('system.compute.hardware', return_value=dict(
             cpu_count=4, ram_total=8 << 30, ram_available=5 << 30,
             thermal='nominal', temp_c=None, source='synthetic')))
-        server = stack.enter_context(LocalServer(('127.0.0.1', 0), Handler))
+        server = stack.enter_context(LocalServer(0))
         server.engine = Engine(home/'workspace')
         stack.callback(lambda: server.engine.workflows.close())
         thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
@@ -102,9 +101,21 @@ def exercise(seed, clients, rounds):
         stack.callback(thread.join, 2)
         stack.callback(server.shutdown)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=clients))
-        post('settings', {'cloud': 'ask'})
+        preferences = post('settings', {'cloud': 'ask'})[1]
         for i in range(rounds):
             marker = 'private-note-%032x' % rng.getrandbits(128)
+            # A one-use selection can be claimed by only one tab. It must
+            # never become an imported attachment or part of a provider call.
+            handoff = dict(text=marker, files=[dict(name='draft.txt', text=marker)])
+            ticket = post('handoff', handoff)[1]
+            require(winner(race('handoff/take', [ticket] * clients)) == handoff, 'handoff changed')
+            post('handoff/take', ticket, (400,))
+            # Every contender proposes a different value from the current one,
+            # so the first save must invalidate the shared revision.
+            stream = not preferences['prefs']['stream']
+            proposal = dict(stream=stream, revision=preferences['revision'])
+            preferences = winner(race('settings', [proposal] * clients))
+            require(preferences['prefs']['stream'] == stream, 'lost settings update')
             note = winner(race('memory/save', [dict(version=i, text=marker+str(n), enabled=True)
                                                 for n in range(clients)]))
             require(note['version'] == i + 1 and note == post('memory/get', {})[1], 'context race')
@@ -131,6 +142,16 @@ def exercise(seed, clients, rounds):
             require(len(transcript['turns']) == 2 and all(t['status'] == 'done' and 'sapphire' in t['answer']
                                                          for t in transcript['turns']), 'transcript fork')
             require(marker not in json.dumps(transcript), 'private note in sync')
+            require(transcript['state']['prefs_revision'] == preferences['revision'], 'settings cursor changed')
+            # Turning off cloud compute must retire an outstanding review and
+            # decline every late approval, even if the user re-enables it.
+            paused = post('submit', dict(model='openai', prompt='Do not send'))[1]
+            preview = post('review', dict(id=paused['id']))[1]
+            stale = dict(id=paused['id'], digest=preview['digest'])
+            disabled = post('settings', dict(cloud='off', revision=preferences['revision']))[1]
+            preferences = post('settings', dict(cloud='ask', revision=disabled['revision']))[1]
+            require(all(code == 400 for code, _ in race('approve', [stale] * clients)), 'revoked approval ran')
+            require(len(calls) == i, 'cloud ran after consent revoked')
             remote = post('submit', dict(model='openai', prompt='Check only this text '+str(i)))[1]
             key = {'id': remote['id']}
             previews = race('review', [key]*clients)
@@ -152,6 +173,7 @@ def exercise(seed, clients, rounds):
             require(post('upload-many', replay)[1] == dict(ids=[fid], replayed=True), 'import restart replay')
             require(post('submit', intent)[1] == ref, 'restart replay')
             require(post('memory/get', {})[1] == note, 'restart lost context')
+            require(post('sync', {})[1]['state']['prefs'] == preferences['prefs'], 'restart lost settings')
             require(marker.encode() not in server.engine.store.db.read_bytes(), 'note found in saved bytes')
             post('delete', dict(kind='chat', id=ref['chat']))
             code, error = post('submit', dict(query, prompt='late'), (400,))
