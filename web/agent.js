@@ -333,10 +333,17 @@
     cancel.addEventListener('click', () => {
       if (!cancel.disabled) request('cancel', {id: turn.id});
     });
-    dialog.addEventListener('close', () => {
+    function cleanup() {
+      // A close event from an earlier dialog can arrive after this one
+      // has opened. Only tear down the form that actually closed.
+      if (dialog.open && panel.isConnected) {
+        dialog.addEventListener('close', cleanup, {once: true});
+        return;
+      }
       clearTimeout(timer);
       panel.remove();
-    }, {once: true});
+    }
+    dialog.addEventListener('close', cleanup, {once: true});
     request('status');
   });
 })();

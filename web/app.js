@@ -164,6 +164,7 @@ function close() {
   $('modal').close();
 }
 $('modal').addEventListener('close', () => {
+  if ($('modal').open) return;
   watch = '';
   consent = null;
   reviewTicket = 0;

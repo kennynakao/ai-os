@@ -254,11 +254,18 @@
       shelf = null;
       show(null);
     });
-    dialog.addEventListener('close', () => {
+    function cleanup() {
+      // A close event from an earlier dialog can arrive after this one
+      // has opened. Only tear down the form that actually closed.
+      if (dialog.open && form.isConnected) {
+        dialog.addEventListener('close', cleanup, {once: true});
+        return;
+      }
       const visible = form.isConnected;
       form.remove();
       if (visible && kept) toast('Unsaved context edits are kept in this tab until you reload. Reopen Context to finish.');
-    }, {once: true});
+    }
+    dialog.addEventListener('close', cleanup, {once: true});
 
     rebase(note);
     editor.value = note.text;

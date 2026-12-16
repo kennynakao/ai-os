@@ -169,6 +169,10 @@ async function click(id) { await $(id).dispatch('click'); await flush(); }
 (async () => {
   // 1. An accidental close keeps edits in page memory. Reopening restores them.
   await open();
+  // A native dialog queues close events. Saving and immediately reopening
+  // can deliver the previous dialog's close after the new form is mounted.
+  await $('modal').dispatch('close');
+  assert.equal($('memory-edit').isConnected, true, 'late close removed the new editor');
   assert.equal($('memory-note').value, 'PRIVATE-base');
   assert.equal($('memory-recover').hidden, true);
   assert.equal($('memory-save').disabled, true);

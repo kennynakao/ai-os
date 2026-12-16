@@ -202,6 +202,8 @@ const turn = {
   dom.modal.close();
   reply = base;
   await click('open');
+  dom.modal.close(); // The preceding dialog's queued close arrives late.
+  assert.equal(field('panel').isConnected, true);
   finish({...base, turn});
   await flush();
   assert.equal(field('form').hidden, false);
