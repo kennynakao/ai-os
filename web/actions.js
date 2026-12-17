@@ -148,7 +148,9 @@ function showActions(files, text, preferred, newChat) {
     ${f.id ? '<small>Already in your data map.</small>' :
       '<pre>' + e(f.text.slice(0, 1400)) + (f.text.length > 1400 ? '\n… (preview)' : '') + '</pre>'}
     </details>`).join('');
-  const sourceBox = text || !files.length ?
+  // Whitespace-only text beside files carries no source (draftPlan ignores it);
+  // a required empty box would otherwise block the draft for good.
+  const sourceBox = text.trim() || !files.length ?
     `<label for="action-text">Source text</label>
     <textarea id="action-text" rows="4" placeholder="Paste text or code here…" required></textarea>` : '';
   const actions = choices.map(k => {
@@ -269,7 +271,7 @@ function showActions(files, text, preferred, newChat) {
     }
   });
   $('modal').scrollTop = 0;
-  if (source && !text) source.focus();
+  if (source && !text.trim()) source.focus();
   else if (!message.value) message.focus();
 }
 
