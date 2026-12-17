@@ -59,6 +59,10 @@ NO_WORKER = "Could not start the workflow runner. Nothing ran. Run it again, or 
 NO_RESUME = "Could not resume this workflow. No further steps ran."
 BASELINE = ("Could not check the workflow inbox at startup. Files saved there before it is "
             "readable again may not run. Check its permissions.")
+CLOSING = "The workspace is closing. Try again after it restarts."
+RELEASED = "The workspace was released."
+# Default bound for Workflows.close: signal, wait for workers, settle writes.
+CLOSE_SECONDS = 3.0
 # Bounded memory for outcomes waiting for storage to recover.
 MAX_PENDING = 256
 # Runs listed besides every active or live run.
@@ -262,6 +266,14 @@ class Workflows:
         self.live, self.queue, self.outputs = {}, deque(), {}
         self.worker = self.watcher = None
         self.closing = threading.Event()
+        # Late callbacks after close() must not start new writes. Store.retire()
+        # separately fences unfinished transactions at service shutdown.
+        self._released = False
+        # Threads that may still write a workflow outcome outside the lock (the
+        # worker and draft requests), counted under their own small lock so
+        # close() can wait for them without holding the engine lock.
+        self._idle = threading.Condition(threading.Lock())
+        self._threads = {}
         self._seen = None
         self._changed = {}
         self._dispatched = OrderedDict()
@@ -287,6 +299,11 @@ class Workflows:
         guards = getattr(self.store, "delete_guards", None)
         if guards is not None:
             guards.append(self._guard)
+
+    def _closing(self):
+        # The service stops admission before it shuts down the helper and
+        # calls our close(). A pending desktop lookup can resume in this gap.
+        return self.closing.is_set() or self.engine.closing.is_set()
 
     def state(self):
         with self.snapshot() as state:
@@ -345,7 +362,7 @@ class Workflows:
 
     def _recover(self):
         """Retry terminal run states and job outcomes once storage recovers. Under the lock."""
-        if not self._pending and not self._unfinished:
+        if self._released or (not self._pending and not self._unfinished):
             return
         for run, (step, state, message, file_id) in list(self._pending.items()):
             try:
@@ -383,23 +400,36 @@ class Workflows:
     # ----- metadata records -------------------------------------------------
 
     def _begin(self, chat, title, model, events):
-        """One metadata-only record per workflow call. Raises if it cannot be stored."""
-        return self.store.record(chat, title[:100], model, events)
+        """One metadata-only record per workflow call. Raises if it cannot be stored.
+
+        Shutdown starts no new call, save or desktop action, so no record either.
+        """
+        with self.lock:
+            if self._closing() or self._released:
+                raise RuntimeError(CLOSING)
+            return self.store.record(chat, title[:100], model, events)
 
     def _finish(self, job, status, reason, events=(), usage=None, *, required=False):
-        try:
-            self.store.finish(job, status, reason[:350], events, usage)
-        except Exception:
-            # Never leave the Activity record running. Retry the outcome later.
-            with self.lock:
+        # Serialize the final write with close() in the normal drain path.
+        with self.lock:
+            if self._released:
+                # Never write after release. Startup recovery reports the
+                # record as interrupted. A required outcome still stops the run.
+                if required:
+                    raise ValueError("Could not record this workflow step. No further steps ran.")
+                return
+            try:
+                self.store.finish(job, status, reason[:350], events, usage)
+            except Exception:
+                # Never leave the Activity record running. Retry the outcome later.
                 if required:
                     why = "Could not record this workflow step. No further steps ran."
                     self._unfinished.append((job, "failed", why, [("error", why, None)], None))
                 else:
                     self._unfinished.append((job, status, reason[:350], list(events), usage))
                 self.warning = UNSAVED
-            if required:
-                raise ValueError("Could not record this workflow step. No further steps ran.") from None
+                if required:
+                    raise ValueError("Could not record this workflow step. No further steps ran.") from None
 
     def _inputs(self, work, step):
         """Describe the step input by ID and size only. Never log content."""
@@ -427,7 +457,7 @@ class Workflows:
         waited = False
         while True:
             with self.lock:
-                if stop.is_set() or self.closing.is_set():
+                if stop.is_set() or self._closing():
                     raise InterruptedError
                 if work is not None and self.live.get(work["id"]) is not work:
                     raise InterruptedError
@@ -500,10 +530,13 @@ class Workflows:
                         raise providers.ProviderError("Device too hot. Let it cool before retrying.")
 
             def report(action, label, asset=None):
-                try:
-                    self.store.event(job, action, label, asset)
-                except Exception:
-                    self.warning = "Could not record workflow model metrics."
+                with self.lock:
+                    if self._released:
+                        return  # A late metric after shutdown is dropped, never written.
+                    try:
+                        self.store.event(job, action, label, asset)
+                    except Exception:
+                        self.warning = "Could not record workflow model metrics."
 
             # providers.chat rechecks the actual model metadata for remote aliases.
             answer = providers.chat(model, [{"role": "user", "content": instruction}],
@@ -537,13 +570,21 @@ class Workflows:
         prompt = _text(body.get("prompt"), "an instruction", 1600, lines=True)
         record = dict(chat=uid(), title="Draft a workflow",
                       events=[("request", "Requested by you · workflow draft", None)])
+        # A draft runs on the request thread. Count it so close() can let its
+        # outcome settle before the workspace is released.
+        me = threading.current_thread()
+        self._track(me, 1)
         try:
+            if self._closing():
+                raise ValueError(CLOSING)
             answer = self._infer(model, DRAFT + prompt, "", threading.Event(), drafting=True,
                                  record=record).strip()
         except InterruptedError:
             raise ValueError("Workflow drafting interrupted.") from None
         except providers.ProviderError as error:
             raise ValueError(str(error)) from None
+        finally:
+            self._track(me, -1)
         fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", answer, re.S | re.I)
         try:
             parsed = json.loads(fence.group(1) if fence else answer)
@@ -559,11 +600,16 @@ class Workflows:
     # ----- requests ---------------------------------------------------------
 
     def change(self, action, body):
-        if action == "draft":
-            return self.draft(body)
         if not isinstance(body, dict):
             raise ValueError("Expected a JSON object.")
+        if action == "draft":
+            return self.draft(body)
         with self.lock:
+            # Shutdown accepts stops only. An approval now would dispatch a
+            # desktop action because of the shutdown race, and other changes
+            # could write after the workspace is handed on.
+            if self._closing() and action not in ("stop", "release"):
+                raise ValueError(CLOSING)
             if action == "save":
                 return self._save(body)
             if action == "release":
@@ -729,9 +775,13 @@ class Workflows:
         self._write(work["id"], work["step"], state, message, work.get("file_id"))
 
     def _write(self, run, step, state, message, file_id):
-        with self.store.connect() as db:
-            db.execute("""UPDATE workflow_runs SET step=?,status=?,message=?,file_id=? WHERE id=?""",
-                       (step, state, message, file_id, run))
+        with self.lock:
+            if self._released:
+                # Callers keep a terminal state in memory (_settle) instead.
+                raise RuntimeError(RELEASED)
+            with self.store.connect() as db:
+                db.execute("""UPDATE workflow_runs SET step=?,status=?,message=?,file_id=? WHERE id=?""",
+                           (step, state, message, file_id, run))
 
     def _remember(self, run):
         self._dispatched[run] = None
@@ -759,7 +809,7 @@ class Workflows:
                                    key=key, pending=pending)
             self._activate(pending)
             return run
-        if self.closing.is_set():
+        if self._closing():
             raise ValueError("The workspace is closing. Run this workflow after it restarts.")
         manual = key is None
         staged = [p["work"] for p in pending if p["work"]]
@@ -810,9 +860,12 @@ class Workflows:
         if self.worker:
             return
         worker = self.worker = threading.Thread(target=self._drain, daemon=True)
+        # Counted before it starts, so close() never misses a starting worker.
+        self._track(worker, 1)
         try:
             worker.start()
         except BaseException:
+            self._track(worker, -1)
             # No worker will drain the queue. End each queued run instead of
             # leaving it queued forever, and let the next request start a worker.
             if self.worker is worker:
@@ -833,7 +886,23 @@ class Workflows:
         self._status(work, "queued", "Waiting")
         self._enqueue(work)
 
+    def _track(self, thread, delta):
+        """Count a thread that may still write a workflow outcome. Never takes self.lock."""
+        with self._idle:
+            count = self._threads.get(thread, 0) + delta
+            if count > 0:
+                self._threads[thread] = count
+            else:
+                self._threads.pop(thread, None)
+            self._idle.notify_all()
+
     def _drain(self):
+        try:
+            self._drain_queue()
+        finally:
+            self._track(threading.current_thread(), -1)
+
+    def _drain_queue(self):
         while True:
             with self.lock:
                 if not self.queue:
@@ -844,7 +913,9 @@ class Workflows:
                 self._run(work)
             except BaseException as err:
                 with self.lock:
-                    if self.live.pop(work["id"], None):
+                    if self._closing() and self.live.get(work["id"]) is work:
+                        self._stop(work)
+                    elif self.live.pop(work["id"], None):
                         work["text"] = ""
                         reason = (str(err) if isinstance(err, (ValueError, providers.ProviderError, RuntimeError))
                                   else "Step failed.")
@@ -866,6 +937,11 @@ class Workflows:
         while True:
             with self.lock:
                 if stop.is_set() or self.live.get(work["id"]) is not work:
+                    return
+                if self._closing():
+                    # Normally close() already stopped this run. This covers a
+                    # run activated while close() could not take the lock.
+                    self._stop(work)
                     return
                 if not self._sources_present(work):
                     self.live.pop(work["id"], None)
@@ -954,7 +1030,8 @@ class Workflows:
             # Called by desktop_actions after any slow lookup, immediately
             # before the launch. After this returns True the action is committed.
             with self.lock:
-                if stop.is_set() or self.live.get(work["id"]) is not work:
+                if (stop.is_set() or self._closing()
+                        or self.live.get(work["id"]) is not work):
                     return False
                 work["committed"] = True
                 return True
@@ -1021,7 +1098,7 @@ class Workflows:
                 self.warning = "Could not queue a chat hook. Review workflow runs."
 
     def start(self):
-        if self.watcher:
+        if self.watcher or self._closing():
             return
         # Baseline a restored watch before returning, so a file saved right
         # after startup is a change, not part of the first snapshot. Bounded
@@ -1045,22 +1122,71 @@ class Workflows:
             self.watcher = None
             raise
 
-    def close(self):
+    def close(self, timeout=CLOSE_SECONDS):
+        """Quiesce workflows before Engine.shutdown and the lease release.
+
+        Bound waits for locks and other threads by a single deadline. Vault
+        writes themselves are synchronous. Return False if we could not drain
+        the other workers or save outstanding outcomes before release.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
         self.closing.set()
-        with self.lock:
-            for helper in self.engine.active.values():
-                if helper.get("workflow"):
-                    helper["stop"].set()
-            for work in list(self.live.values()):
-                self._stop(work)
-            guards = getattr(self.store, "delete_guards", None)
-            if guards is not None and self._guard in guards:
-                guards.remove(self._guard)
-        if self.watcher:
-            self.watcher.join(timeout=2)
+        if self.lock.acquire(timeout=max(0.0, timeout)):
+            try:
+                # Signal everything first, then record stops (disk writes).
+                self._signal()
+                for work in list(self.live.values()):
+                    self._stop(work)
+                guards = getattr(self.store, "delete_guards", None)
+                if guards is not None and self._guard in guards:
+                    guards.remove(self._guard)
+            finally:
+                self.lock.release()
+        else:
+            # A stuck lock holder. Stop events are thread safe. Runs left
+            # active are reported as interrupted by the next startup.
+            self._signal()
+        me = threading.current_thread()
+        with self._idle:
+            idle = self._idle.wait_for(
+                lambda: all(t is me for t in self._threads),
+                timeout=max(0.0, deadline - time.monotonic()))
+        watcher = self.watcher
+        if watcher is not None and watcher is not me:
+            watcher.join(timeout=max(0.0, deadline - time.monotonic()))
+            idle = idle and not watcher.is_alive()
+        settled = False
+        if self.lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            try:
+                self._recover()
+                settled = not self.live and not self._pending and not self._unfinished
+            finally:
+                self._released = True
+                self.lock.release()
+        else:
+            # A current writer may finish. The retiring store fences it when
+            # the service gives up the workspace lease.
+            self._released = True
+        return idle and settled
+
+    def _signal(self):
+        """Set every workflow stop event. Safe without the lock."""
+        try:
+            helpers = list(self.engine.active.values())
+        except RuntimeError:  # Changed during the copy without the lock.
+            helpers = []
+        try:
+            works = list(self.live.values()) + list(self.queue)
+        except RuntimeError:
+            works = []
+        for item in helpers:
+            if item.get("workflow"):
+                item["stop"].set()
+        for work in works:
+            work["stop"].set()
 
     def _watch(self):
-        while not self.closing.is_set():
+        while not self._closing():
             try:
                 self.scan()
             except Exception:
@@ -1073,6 +1199,8 @@ class Workflows:
     def scan(self):
         """Read only stable, owned plain files in this installation's dedicated inbox."""
         with self.lock:
+            if self._closing():
+                return
             if self._watching():
                 self._scan()
             else:
