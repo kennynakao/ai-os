@@ -14,6 +14,8 @@ from urllib.request import (
     HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 )
 
+from . import cli_cloud
+
 
 _OLLAMA = "http://127.0.0.1:11434/api/"
 _CLOUD = {
@@ -33,6 +35,8 @@ class ProviderError(RuntimeError):
 
 
 def cloud_model(provider):
+    if provider in cli_cloud.COMMANDS:
+        return cli_cloud.model_name(provider)
     return os.getenv("AIOS_" + provider.upper() + "_MODEL", "").strip() or _CLOUD[provider][1]
 
 
@@ -212,7 +216,7 @@ def _local_name(name):
         and len(name) <= 200
         and _NAME.fullmatch(name)
         and not _CLOUD_TAG.search(name)
-        and name not in _CLOUD
+        and name not in _CLOUD and name not in cli_cloud.COMMANDS
     )
 
 
@@ -290,7 +294,9 @@ def inventory():
     selector, Auto and the router share one filter. Installed models that
     cannot chat (for example embedding models) are listed under ``other``.
     """
-    result = {"cloud": [name for name in _CLOUD if _key(name)], "models": [], "online": False}
+    cloud = [name for name in cli_cloud.COMMANDS if cli_cloud.executable(name)]
+    cloud.extend(name for name in _CLOUD if _key(name))
+    result = {"cloud": cloud, "models": [], "online": False}
     try:
         entries = _tags()
     except ProviderError:

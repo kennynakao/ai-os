@@ -3,7 +3,9 @@
 import re
 from dataclasses import dataclass
 
-CLOUD = ("openai", "anthropic")
+from .cli_cloud import COMMANDS
+
+CLOUD = (*COMMANDS, "openai", "anthropic")
 LOCAL_LIMIT = 8000  # Conservative soft budget in characters, not an advertised token count.
 
 
@@ -17,7 +19,7 @@ def decide(preference, inventory, prefs, size, has_file):
     # providers.inventory lists only chat models. Also drop any annotated
     # non-chat entry so a pinned or Auto route never names one.
     installed = sorted(
-        (m for m in inventory["models"] if m.get("chat", True) is not False),
+        (m for m in inventory["models"] if m.get("chat", True) is not False and m["name"] not in CLOUD),
         key=lambda m: (not m.get("loaded"), m.get("size", 0)),
     )
     allowed = [k for k in inventory["cloud"] if prefs["cloud"] == "ask" and k in CLOUD]

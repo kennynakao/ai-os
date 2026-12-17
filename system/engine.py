@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from . import compute, harnesses, helper_setup, providers
+from . import cli_cloud, compute, harnesses, helper_setup, providers
 from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
 from .store import Store, uid
 from .workflows import Workflows
@@ -253,6 +253,11 @@ class Engine:
             if self.store.prefs()["cloud"] != "ask":
                 raise ValueError("Cloud access is off. No request sent.")
             provider_model = providers.cloud_model(run["model"])
+            if run["model"] in cli_cloud.COMMANDS:
+                run["reviewed_cli"] = cli_cloud.identity(run["model"])
+                if not run["reviewed_cli"]:
+                    run.pop("consent", None)
+                    raise ValueError("CLI unavailable. Check its path on the AI OS host.")
             token = uid()
             digest = consent_digest(token, job, run["model"], provider_model, run["payload"])
             run["consent"] = (token, digest)
@@ -630,7 +635,16 @@ class Engine:
                     except Exception:
                         del work["log"][before:]
                         raise ValueError("Could not save the request record. No request was sent.") from None
-                answer = providers.chat(model, messages, work["stream"], emit, stop)
+                if model in cli_cloud.COMMANDS:
+                    # CLI calls are confined to this approved branch. Local agent,
+                    # workflow and Ollama transports cannot invoke a CLI.
+                    try:
+                        answer = cli_cloud.generate(model, messages[0]["content"], stop,
+                                                    work["approved_model"], reviewed=work["reviewed_cli"])
+                    except cli_cloud.CliError as error:
+                        raise providers.ProviderError(str(error)) from None
+                else:
+                    answer = providers.chat(model, messages, work["stream"], emit, stop)
                 log("received", "Received reply from " + model + ".")
             else:
                 if stop.is_set():
@@ -730,9 +744,15 @@ class Engine:
         if consent is None or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             return False
         token, issued = consent
-        current = consent_digest(token, job, run["model"],
-                                 providers.cloud_model(run["model"]), run["payload"])
-        return hmac.compare_digest(digest, issued) and hmac.compare_digest(current, issued)
+        if run["model"] in cli_cloud.COMMANDS and (
+                not run.get("reviewed_cli") or run["reviewed_cli"] != cli_cloud.identity(run["model"])):
+            return False
+        provider_model = providers.cloud_model(run["model"])
+        current = consent_digest(token, job, run["model"], provider_model, run["payload"])
+        if hmac.compare_digest(digest, issued) and hmac.compare_digest(current, issued):
+            run["approved_model"] = provider_model
+            return True
+        return False
 
     def control(self, job, op, digest=None):
         with self.lock:

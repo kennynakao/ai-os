@@ -4,9 +4,9 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
-## Upgrading to 0.9.2
+## Upgrading to 0.9.3
 
-This source version changes the saved workspace. Stop the old app and [back up the workspace and matching key](docs/vault.md#before-upgrading) before starting it. Refresh any open clients after upgrading. After the first upload using this client, 0.9.1 cannot open the updated workspace.
+Version 0.9.3 keeps the 0.9.2 workspace format and adds [cloud chat through signed-in CLIs](#cloud-chat-without-api-keys). Stop the old app and [back up the workspace and matching key](docs/vault.md#before-upgrading) before starting it. Refresh any open clients after upgrading. After the first upload using this client, 0.9.1 cannot open the updated workspace.
 
 - **Chat** keeps drafts separate across conversations. If a send loses its connection, check its status before retrying. A stopped reply stays visible with its status.
 - **File imports** can recover from a lost reply. Retry the same selection in the same tab. The client remembers the last 16 unconfirmed imports in memory. If the server has no receipt, check Data map before starting a new copy. After a reload or an edited selection, check there first.
@@ -119,7 +119,19 @@ The forwarded workspace opens on [port 8766](http://127.0.0.1:8766/). The Pi vir
 | Logs | The SQLite database stores prompts, answers, uploaded text, task metadata and events in the user's data directory. The overview shows the last 200 tasks. The event log records the app's actions, not every system process. |
 | Recovery | A restart marks incomplete jobs interrupted. There is no automatic resubmission. Cancellation works between network reads. It cannot recall data already sent. |
 
-Optional paid providers use **OPENAI_API_KEY** or **ANTHROPIC_API_KEY** in the service environment. Set **AIOS_OPENAI_MODEL** or **AIOS_ANTHROPIC_MODEL** to override the model. Restart the service after changes. Keep secrets out of the repository, terminal transcripts and screenshots. Subscription OAuth, automatic paid execution and third-party agent installers are future work.
+### Cloud chat without API keys
+
+1. Sign in to a recent Claude Code or Codex CLI as the user who runs AI OS. Use `claude auth login` with Claude or `codex login` with ChatGPT. For a Mac sign-in, run **Start.command** directly on the Mac. A Linux VM or Pi needs its own install and sign-in. A connected phone uses the workspace host's account.
+2. Open **Settings → Cloud access → Ask before cloud** and save. **Detected** means the command is installed. AI OS checks the account only after approval.
+3. Choose **Claude Code CLI** or **Codex CLI** in the chat model picker. Press **Send**, check the message and any attached text, then choose **Send once** or **Decline**. Each new request needs its own approval.
+
+AI OS passes only the reviewed message through standard input from a fresh temporary directory. It excludes previous turns and saved Context. The CLI can add its own system instructions and account information. Usage is subject to your account's terms and limits. Replies appear when complete. A failed CLI request does not retry through an API. Local Agent and workflow model calls stay local.
+
+AI OS looks for `claude` and `codex` on the service's PATH and in common local install directories. Set **AIOS_CLAUDE_CLI** or **AIOS_CODEX_CLI** to an absolute executable path if needed. By default the CLI chooses its model. To pin a model, set **AIOS_CLAUDE_CLI_MODEL** or **AIOS_CODEX_CLI_MODEL** in the service environment. Restart AI OS after changes.
+
+The separate **OpenAI API** and **Claude API** options use **OPENAI_API_KEY** and **ANTHROPIC_API_KEY** respectively, with separate billing. Their model overrides are **AIOS_OPENAI_MODEL** and **AIOS_ANTHROPIC_MODEL**. Keep secrets out of the repository, terminal transcripts and screenshots.
+
+### Workspace access
 
 Use this preview on a trusted single-user device. The service binds to loopback only. The UI checks the Host and Origin and uses a custom request header, but other local processes can still use the API. Use SSH for remote access. Never publish the port. The workspace runs SQLite in memory and encrypts saved data. Other programs under the same account can access the key. Use disk encryption too. Local-only mode controls model requests. Choosing a download still contacts the model registry.
 

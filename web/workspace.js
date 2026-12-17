@@ -79,7 +79,7 @@ async function recoverDraft(choice) {
   dropOrphan(item);
   $('prompt').value = item.text;
   attached = item.files;
-  if (typeof item.model === 'string') model = item.model;
+  if (typeof item.model === 'string') model = permittedSelection(item.model);
   if (typeof item.harness === 'string') harness = item.harness;
   compose();
   saveDraft();
@@ -90,7 +90,7 @@ function restoreDraft(id) {
   const value = draftCache.get(id);
   $('prompt').value = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
   attached = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
-  model = typeof value?.model === 'string' ? value.model : 'auto';
+  model = typeof value?.model === 'string' ? permittedSelection(value.model) : 'auto';
   harness = typeof value?.harness === 'string' ? value.harness : 'direct';
   fitPrompt();
 }
@@ -239,6 +239,11 @@ function showModels() {
     btn('use',id,icon(glyph)+`<div><strong>${e(title)}</strong><small>${e(description)}</small></div>`+
       (model === id ? icon('check') : ''),'row' + (model === id ? ' selected' : ''));
   const permitted = state.prefs.cloud === 'ask' && inv.cloud.length > 0;
+  const cloudChoice = (id) => {
+    const cli = cliProviders.includes(id);
+    const hint = cli ? 'CLI sign-in · Reply shown when complete' : 'Separate API billing';
+    return choices(id, display(id), [state.cloud_models[id], hint].filter(Boolean).join(' · '), cli ? 'code' : 'cloud');
+  };
   const suggestion = inv.models.find((item) => item.name === state.compute?.recommended);
   const auto = suggestion ? 'Prefers ' + suggestion.name + ' on this device.' : 'Uses an available model or searches attached files.';
   modal('Choose a model', `<div class="choices">
@@ -247,8 +252,7 @@ function showModels() {
       choices(m.name, m.name, modelInfo(m), 'layers')).join('') :
       '<p>' + (inv.online ? 'No local models installed.' : 'Ollama is offline.') + '</p>'}
     ${choices('search','File search','Find lines in attached text without a model.', 'search')}
-    ${permitted ? '<h3>Cloud · asks before sending</h3>' + inv.cloud.map((id) =>
-      choices(id,display(id),state.cloud_models[id],'cloud')).join('') : ''}
+    ${permitted ? '<h3>Cloud · asks before sending</h3>' + inv.cloud.map(cloudChoice).join('') : ''}
     </div><div class="buttons">${btn('tab','library',icon('library')+'Manage models','border')}
     ${btn('tab','settings',icon('settings')+'Cloud settings','chip')}</div>`);
 }

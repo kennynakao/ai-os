@@ -107,8 +107,17 @@ const lastTurnId = () => {
   return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id) ? id : '';
 };
 const hostName = () => (state.host.os === 'Darwin' ? 'This Mac' : state.host.os + ' · ' + state.host.arch);
+const cliProviders = ['claude-cli', 'codex-cli'];
+const apiProviders = ['openai', 'anthropic'];
+const cloudProvider = (id) => cliProviders.includes(id) || apiProviders.includes(id);
+const cloudAvailable = (id) => state?.prefs?.cloud === 'ask' && state.inventory?.cloud?.includes(id);
+// Respect Local only even on recovered drafts. In Ask mode leave a missing CLI
+// selected but unavailable so Auto cannot substitute a separately billed API.
+const permittedSelection = (id, access = state?.prefs?.cloud) =>
+  cloudProvider(id) && access !== 'ask' ? 'auto' : id;
 const display = (m) =>
-  ({ openai: 'OpenAI', anthropic: 'Claude', auto: 'Auto', search: 'File search', offline: 'Offline' })[m] ||
+  ({ openai: 'OpenAI API', anthropic: 'Claude API', 'claude-cli': 'Claude Code CLI',
+     'codex-cli': 'Codex CLI', auto: 'Auto', search: 'File search', offline: 'Offline' })[m] ||
   m;
 // `uncertain` marks failures where the server may still have acted on the request.
 const failure = (message, uncertain, status) => Object.assign(new Error(message), { uncertain, status });
@@ -463,16 +472,30 @@ function library() {
     harnessCards()
   );
 }
+function providerRow(id) {
+  const cli = cliProviders.includes(id);
+  const found = state.inventory.cloud.includes(id);
+  const status = cli ? (found ? 'Detected' : 'Not found') : (found ? 'Key configured' : 'No key');
+  const hint = cli ? (id === 'claude-cli' ? 'claude auth login' : 'codex login') : id.toUpperCase() + '_API_KEY';
+  const name = state.cloud_models[id];
+  return `<div class="row">${icon(cli ? 'code' : 'cloud')}<div class="wrap"><strong>${display(id)}</strong>
+    <small>${name ? e(name) + ' · ' : ''}<code>${hint}</code></small></div><span class="tag">${status}</span></div>`;
+}
 function settings() {
   const { cloud, stream } = state.prefs;
   return (
     intro('Settings', 'Saved on this device. The next request uses your updated settings.') +
     section('Chat') +
-    `<div class="panel"><label class="row"><div><strong>Stream responses</strong><small>Show text as it arrives. Activity stays available in both modes.</small></div><input type="checkbox" id="stream" ${stream ? 'checked' : ''}></label>
- <label class="row"><div><strong>Cloud access</strong><small>Ask previews the exact message before each paid request.</small></div><select id="cloud"><option value="off">Local only</option><option value="ask" ${cloud === 'ask' ? 'selected' : ''}>Ask before cloud</option></select></label></div>` +
+    `<div class="panel"><label class="row"><div><strong>Stream responses</strong><small>Show text as it arrives. CLI replies appear when complete.</small></div><input type="checkbox" id="stream" ${stream ? 'checked' : ''}></label>
+ <label class="row"><div><strong>Cloud access</strong><small>Review and approve each outgoing message before sending.</small></div><select id="cloud"><option value="off">Local only</option><option value="ask" ${cloud === 'ask' ? 'selected' : ''}>Ask before cloud</option></select></label></div>` +
+    section('Cloud via CLI') +
+    '<p>Sign in to a CLI on the computer running AI OS. Choose Ask before cloud, then select the CLI in chat. Usage may count toward your account limits.</p>' +
+    `<div class="panel">${cliProviders.map(providerRow).join('')}</div>` +
+    '<p class="dim wrap">AI OS detects installed commands automatically. Detection does not verify sign-in. To specify a path, set <code>AIOS_CLAUDE_CLI</code> or <code>AIOS_CODEX_CLI</code> and restart AI OS.</p>' +
+    section('Cloud via API') +
+    `<div class="panel">${apiProviders.map(providerRow).join('')}</div>` +
+    '<p class="dim">API calls use separate billing. Set keys on the computer running AI OS before launch.</p>' +
     localPerformance() +
-    section('Provider accounts') +
-    `<div class="panel">${['openai', 'anthropic'].map((k) => `<div class="row">${icon('cloud')}<div><strong>${display(k)} · ${e(state.cloud_models[k])}</strong><small>${k.toUpperCase()}_API_KEY</small></div><span class="tag">${state.inventory.cloud.includes(k) ? 'Key configured' : 'No key'}</span></div>`).join('')}</div><p class="dim" style="margin-top:12px">Optional API billing. Set keys on the host before launch. Subscription sign-in is not available in this build.</p>` +
     section('Local routing') +
     `<div class="notice">Auto checks available memory and thermal pressure before starting local inference. You can also select a model directly. In Ask mode it may suggest a configured cloud provider when no local model is available or the input exceeds 8,000 characters. Only the current question and current attachments are included in a cloud preview.</div>`
   );
@@ -511,7 +534,7 @@ function render(force = false) {
     shown,
     view === 'chat' ? [turns, state.inventory.models.length] : state.jobs.map((j) => [j.updated, j.progress]),
     state.prefs,
-    view === 'settings' ? state.compute : view === 'library' ? [state.compute?.fits, state.suggestions] : undefined,
+    view === 'settings' ? [state.compute, state.cloud_models] : view === 'library' ? [state.compute?.fits, state.suggestions] : undefined,
     state.inventory,
     state.files.map((f) => f.id),
     state.events.length,
@@ -592,7 +615,7 @@ async function refresh(force = false, polling = false) {
     }
     $('network').hidden = true;
     noticeCloud(state.prefs?.cloud, true);
-    if (consent && !state.reviews?.some((r) => r.id === consent.id && r.model === consent.model)) staleReview();
+    if (consent && pendingReview(consent.id)?.model !== consent.model) staleReview();
     if (chat && state.chats && !state.chats.some((item) => item.id === chat) && !turns.length) {
       // Deleted elsewhere. Keep any unsent text recoverable, never the old history.
       rescueDraft(chat);
@@ -604,8 +627,7 @@ async function refresh(force = false, polling = false) {
     }
     // Drafts for other chats deleted elsewhere stay recoverable too.
     if (state.chats) sweepDeleted(state.chats);
-    if (['openai', 'anthropic'].includes(model) &&
-        (state.prefs.cloud !== 'ask' || !state.inventory.cloud.includes(model))) model = 'auto';
+    model = permittedSelection(model);
     render(force);
   } catch (err) {
     if (seq === sequence) throw err;
@@ -627,7 +649,7 @@ function noticeCloud(cloud, remote) {
 }
 // Active reviews come from their own list, so a pending request stays reviewable
 // even after newer jobs push it out of the bounded activity feed.
-const pendingReview = (id) => state?.reviews?.find((r) => r.id === id);
+const pendingReview = (id) => state?.reviews?.find((r) => r.id === id && cloudAvailable(r.model));
 function reviewDialog(id, pending, body, ready) {
   const reason = (state.jobs.find((t) => t.id === id) || turns.find((t) => t.id === id))?.reason;
   // Send stays disabled unless the exact message for this request is on screen.
@@ -636,9 +658,27 @@ function reviewDialog(id, pending, body, ready) {
     `<div class="buttons"><button type="button" data-act="approve" data-id="${e(id)}" class="primary" ${ready ? '' : 'disabled'}>Send once</button>` +
     btn('stop', id, 'Decline', 'border') + '</div>');
 }
+// The server keeps a request pending while its provider is undetected here (for
+// example a CLI that was removed or moved). Say so instead of "no longer
+// pending", never offer Send, and keep Decline so the chat is not left blocked.
+function unavailableReview(id) {
+  const waiting = state?.reviews?.find((r) => r.id === id);
+  if (!waiting) return false;
+  const why = state.prefs?.cloud !== 'ask'
+    ? 'Cloud access is set to Local only.'
+    : cliProviders.includes(waiting.model)
+      ? display(waiting.model) + ' was not found on the computer running AI OS.'
+      : display(waiting.model) + ' has no key configured.';
+  reviewDialog(id, waiting, `<div class="notice" id="review-unavailable">${e(why)} Nothing was sent. ` +
+    'Decline this request, or check Settings and open Review again.</div>', false);
+  return true;
+}
 async function review(id) {
   const pending = pendingReview(id);
-  if (!pending) return toast('Request no longer pending.');
+  if (!pending) {
+    if (!unavailableReview(id)) toast('Request no longer pending.');
+    return;
+  }
   reviewDialog(id, pending, '<p class="dim" id="review-status">Loading the exact outgoing message…</p>', false);
   const ticket = reviewTicket = Math.random() + 1;
   let preview, problem = '';
@@ -658,8 +698,11 @@ async function review(id) {
     reviewDialog(id, current || pending, `<div class="notice">${e(problem)} Check Activity for the request status.</div>`, false);
     return;
   }
+  const terms = cliProviders.includes(current.model)
+    ? 'Uses the CLI sign-in on the computer running AI OS. This may count toward account limits. The reply appears when complete.'
+    : 'Uses separate API billing.';
   reviewDialog(id, current,
-    `<p>Uses ${e(preview.provider_model)} with separate API billing. Previous messages are excluded.</p>` +
+    `<p class="wrap">${e(preview.provider_model)} · ${terms} Previous messages are excluded.</p>` +
     `<div class="label">Full outgoing message</div><pre id="review-message">${e(preview.message)}</pre>`, true);
   // modal() clears consent; bind the one-use approval to this exact preview.
   reviewTicket = ticket;
@@ -675,7 +718,7 @@ function staleReview() {
 async function approve(id) {
   const granted = consent;
   consent = null; // One use, whatever the outcome.
-  if (!granted || granted.id !== id || !$('modal').open || !pendingReview(id)) {
+  if (!granted || granted.id !== id || !$('modal').open || pendingReview(id)?.model !== granted.model) {
     close();
     toast('Open Review again. The preview is missing or out of date.');
     return false;
@@ -855,6 +898,7 @@ async function action(a, id) {
     if (view !== 'chat') {
       if (!(await openComposer())) return toast('The chat changed before the model was selected. Choose it again.');
     } else close();
+    if (cloudProvider(id) && !cloudAvailable(id)) return toast('Cloud selection unavailable. Check Settings.');
     model = id;
     saveDraft();
     if (model === 'search' && harness !== 'direct')
@@ -1013,7 +1057,7 @@ document.addEventListener('change', async (ev) => {
         await refresh(true).catch(() => {});
         throw err;
       }
-      if (saved.prefs?.cloud === 'off' && ['openai', 'anthropic'].includes(model)) model = 'auto';
+      model = permittedSelection(model, saved.prefs?.cloud);
       noticeCloud(saved.prefs?.cloud, false);
       ev.target.blur();
       await refresh(true);
