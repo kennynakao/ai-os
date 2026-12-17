@@ -467,6 +467,12 @@ class LocalAgent:
               and inventory.get("online") is False):
             self.helper.invalidate(False)
             setup = self.helper.status()
+        elif setup.get("state") == "external" and helper_setup.host_label() != "guest":
+            # Deferred to another launcher that may have been cancelled or failed.
+            # Offer Retry once it has ended without installing the model.
+            recover = getattr(self.helper, "recover_external", None)
+            if callable(recover) and recover(inventory.get("online") is not False):
+                setup = self.helper.status()
         elif setup.get("state") == "ready":
             # Removed after setup, or Ollama stopped. Never report a stale "ready";
             # move the helper to a state that offers Retry.

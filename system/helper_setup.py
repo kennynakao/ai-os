@@ -66,23 +66,30 @@ def _claim_lease():
         yield "local"
         return
     try:
-        if os.name != "posix":
-            yield "held"
-            return
-        import fcntl
-        folder = Path.home() / ".cache" / "ai-os"
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = folder / "helper.lock"
-        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        with os.fdopen(fd, "r+b") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield "other"
-                return
-            yield "held"
+        with _account_lease() as state:
+            yield state
     finally:
         _LOCAL.release()
+
+
+@contextmanager
+def _account_lease():
+    """Nonblocking cross-process lock for the current account."""
+    if os.name != "posix":
+        yield "held"
+        return
+    import fcntl
+    folder = Path.home() / ".cache" / "ai-os"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = folder / "helper.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield "other"
+            return
+        yield "held"
 
 
 @contextmanager
@@ -355,6 +362,34 @@ class HelperSetup:
             self._status.update(state=stale["state"], message=stale["message"], progress=None)
         return True
 
+    def recover_external(self, online):
+        """Offer Retry once the other launcher this host setup deferred to has ended.
+
+        Call only when the model is not listed. Returns True if the status changed.
+        A launcher still holding the lease, or any active transfer, is left alone.
+        """
+        if host_label() != "host" or self.status().get("state") != "external":
+            return False
+        if _LOCAL.locked() or DOWNLOADS.active(MODEL) is not None:
+            return False
+        try:
+            # Do not acquire _LOCAL here. library_guard treats a local owner
+            # as a real installer it can share, even before flock returns.
+            with _account_lease() as state:
+                if state != "held":
+                    return False
+        except OSError:
+            return False
+        with self._lock:
+            if (self.thread.is_alive() or self._status.get("state") != "external"
+                    or _LOCAL.locked() or DOWNLOADS.active(MODEL) is not None):
+                return False
+            stale = stale_status(online)
+            if online:
+                stale["message"] = f"{MODEL} is not installed yet. Retry to download it."
+            self._status.update(stale)
+        return True
+
     def retry(self):
         """Run setup again after it ended. Returns False while it is still running."""
         with self._lock:
@@ -458,10 +493,10 @@ class HelperSetup:
         except InterruptedError:
             self._set("deferred", "Setup cancelled.")
         except OSError:
-            self._set("failed", "Check the model drive and helper cache permissions, then restart.")
+            self._set("failed", "Check the model drive and helper cache permissions, then retry.")
         except (ValueError, TypeError, AttributeError, KeyError, OverflowError, providers.ProviderError):
             self._set("failed", f"Could not verify a local copy of {MODEL}. "
-                      "Check Ollama and the connection, then restart to retry.")
+                      "Check Ollama and the connection, then retry.")
 
 
 def start(install=None):
