@@ -271,7 +271,8 @@ class CliCloudTests(unittest.TestCase):
                 engine.submit(dict(prompt="x", model="claude-cli", image=value))
         for model in ("auto", "search", "openai", "anthropic", "local"):
             with self.assertRaisesRegex(ValueError, "CLI"):
-                engine.submit(dict(prompt="x", model=model, image="anything"))
+                engine.submit(dict(prompt="x", model=model, image=(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")))
         self.assertFalse(engine.active)
         self.assertFalse(self.calls.exists())
 

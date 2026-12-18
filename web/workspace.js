@@ -203,7 +203,7 @@ function quickResults(query) {
     ['Actions', [['new','','New chat','plus'],
       ['quick-actions','','Quick actions','magic','summarize explain rewrite next steps notes code debug'],
       ['wf-draft','','Describe a workflow','magic','hooks automate desktop browser open apps'],
-      ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness'],
+      ['skill-add','','Install a skill from GitHub','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness'],
       ['monitor','','Device Monitor','gauge','speed tokens tps thermal temperature memory ram performance display']]],
     ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph])],
     ['Chats', conversations().map(({id,title,pinned}) => ['chat',id,title,pinned ? 'pin':'chat'])],
@@ -289,12 +289,12 @@ function updateComposer() {
   // code points (trimmed prompt plus each distinct file's chars, not bytes).
   const files = [...new Set(attached)].map((id) => state.files.find((f) => f.id === id));
   const gone = files.filter((f) => !f).length;
-  const size = [...$('prompt').value.trim()].length +
+  const size = [...$('prompt').value.trim()].length + (currentHarness().chars || 0) +
     files.reduce((sum, f) => sum + (Number.isFinite(f?.chars) ? f.chars : 0), 0);
   const overflow = model === 'auto' && cloud.length > 0 && size > 8000;
   const footer = $('extras');
   let html = '';
-  const imageBlocked = draftImage && !cliProviders.includes(model);
+  const imageBlocked = draftImage && !canAttachImage();
   if (imageBlocked || gone || (hold && !overflow)) $('send').disabled = true;
   // Never send while the screen shows another chat, or while an earlier send is unconfirmed.
   const unsure = ops.get(chat);
@@ -322,7 +322,7 @@ function updateComposer() {
   if ((unsure && !locked) || task) {
     // Status controls already explain why Send is off.
   } else if (imageBlocked) {
-    html = '<small>Remove the image or select Claude Code CLI or Codex CLI.</small>' + btn('models','','Choose model','border');
+    html = '<small>Remove the image or choose a local vision model, Claude Code CLI or Codex CLI.</small>' + btn('models','','Choose model','border');
   } else if (gone) {
     html = '<small class="missing">' + (gone === 1 ? 'An attached file was' : gone + ' attached files were') +
       ' deleted. Remove ' + (gone === 1 ? 'it' : 'them') + ' to send.</small>';
@@ -505,7 +505,7 @@ function initWorkspace() {
 
 function modelInfo(m) {
   const fit = state.compute?.fits[m.name];
-  const pieces = [fmt(m.size) + ' file', m.quant, fit?.moe ? 'Native MoE' : null,
+  const pieces = [fmt(m.size) + ' file', localVision(m) ? 'Vision' : null, m.quant, fit?.moe ? 'Native MoE' : null,
     m.resident ? fmt(m.resident) + ' loaded' : m.loaded ? 'Loaded' : null];
   if (fit?.blocked) pieces.push(fit.blocked);
   else if (m.name === state.compute?.recommended) pieces.push('Auto choice');

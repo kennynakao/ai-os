@@ -18,7 +18,7 @@ codesign --verify --deep --strict "$app"
 test -x "$app/Contents/Resources/Runtime/bin/python3"
 export AIOS_MAC_DATA_ROOT="$work/test-profile" AIOS_AGENT_ROOT="$work/test-agent"
 export AIOS_CLAUDE_CLI="$work/missing" AIOS_CODEX_CLI="$work/missing"
-"$app/Contents/MacOS/AIOS" --test --check-ask --check-monitor
+"$app/Contents/MacOS/AIOS" --test --check-ask --check-shortcut --check-media --check-monitor
 if [[ "${1:-}" == --container ]]; then
     "$app/Contents/MacOS/AIOS" --test-container --check-monitor
 fi

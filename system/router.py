@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from .cli_cloud import COMMANDS
+from .search import source_offset
 
 CLOUD = (*COMMANDS, "openai", "anthropic")
 LOCAL_LIMIT = 8000  # Conservative soft budget in characters, not an advertised token count.
@@ -57,12 +58,53 @@ def decide(preference, inventory, prefs, size, has_file):
     )
 
 
+def _literal_lines(phrase, content, budget):
+    """Find literal hits before chunking, including hits across a chunk boundary."""
+    lines, used = [], 0
+    for number, raw in enumerate(content.splitlines(), 1):
+        text = raw.strip()
+        folded = text.casefold()
+        start = folded.find(phrase)
+        if start < 0:
+            continue
+        label = f"L{number}  "
+        room = budget - used - len(label) - bool(lines)
+        # Keep multiple matching lines visible even when the first is long.
+        room = min(room, max(450, len(phrase) + 2))
+        if len(text) > room and (room < 3 or (lines and room < len(phrase) + 2)):
+            break
+        if len(text) > room:
+            start = source_offset(text, folded, start)
+            # Reserve space for the match before adding left context. The
+            # folded length bounds the original number of matched characters.
+            left = max(0, start - min(80, max(0, room - len(phrase) - 2)))
+            right = left + room - bool(left)
+            if right < len(text):
+                text = text[left:right-1] + "…"
+            else:
+                text = text[left:]
+            if left:
+                text = "…" + text
+        lines.append(label + text)
+        used += len(label) + len(text) + (len(lines) > 1)
+        if used >= budget:
+            break
+    return "\n".join(lines)
+
+
 def excerpts(question, content, budget, matches_only=False):
     """Rank paragraphs by query term overlap and include the original line numbers.
 
     Model context keeps unrelated lines as padding. File search passes
     matches_only so a result never presents an unrelated line as a hit.
     """
+
+    if matches_only:
+        phrase = question.strip().casefold()
+        if phrase:
+            literal = _literal_lines(phrase, content, budget)
+            if literal:
+                return literal
 
     word = re.compile(r"[^\W_]{2,}")
     query = {m[0].lower() for m in word.finditer(question)} - {
@@ -103,11 +145,11 @@ def excerpts(question, content, budget, matches_only=False):
         ranked.append((len({m[0].lower() for m in matches}), number, text,
                        matches[0].span() if matches else None))
     if matches_only and not ranked:
-        return "No matching lines."
+        return "No matching lines."[:max(0, budget)]
     ranked.sort(key=lambda item: -item[0])
     lines, used = [], 0
     for _, number, text, hit in ranked:
-        label = f"L{number}  "
+        label = ("Partial match · " if matches_only else "") + f"L{number}  "
         room = budget - used - len(label) - bool(lines)
         if len(text) > room:
             if lines or room < 3:

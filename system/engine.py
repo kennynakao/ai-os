@@ -16,6 +16,7 @@ from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
 from .store import Store, uid
 from .workflows import Workflows
 from .memory import Memory
+from . import skills as skill_library
 
 
 class StaleTurn(ValueError):
@@ -54,7 +55,7 @@ SHUTDOWN_DECLINE = "Declined because AI OS shut down. No request sent."
 
 def harness_modes(events):
     return {
-        event["job"]: harnesses.BY_NAME.get(event["label"], "direct")
+        event["job"]: (event.get("asset") or harnesses.BY_NAME.get(event["label"], "direct"))
         for event in events
         if event["action"] == "harness"
     }
@@ -81,6 +82,7 @@ class Engine:
         # memory and never writes after the lease is handed to a successor.
         self._released = False
         self.memory = Memory(self.store)
+        self.skills = skill_library.Library(self)
         self.workflows = Workflows(self)
 
     def _invalidate_inventory(self):
@@ -207,7 +209,7 @@ class Engine:
             compute=plan,
             suggestions=compute.suggestions(plan["hardware"], inventory["models"]),
             inventory=inventory,
-            harnesses=harnesses.HARNESSES,
+            harnesses=harnesses.HARNESSES + [skill_library.card(row) for row in state.pop("saved_skills", [])],
             cloud_models={k: providers.cloud_model(k) for k in CLOUD},
             host={
                 "os": platform.system(),
@@ -302,12 +304,18 @@ class Engine:
         if not isinstance(ids, list) or len(ids) > 4:
             raise ValueError("Attach up to four text files.")
         ids = list(dict.fromkeys(checked(v) for v in ids))
-        harness = harnesses.validate(body.get("harness", "direct"), len(ids))
-        key = harness["id"]
+        key = body.get("harness", "direct")
+        imported = isinstance(key, str) and re.fullmatch(r"skill-[a-f0-9]{64}", key)
+        if not imported:
+            harness = harnesses.validate(key, len(ids))
+        if "images" in body:
+            raise ValueError("Attach one PNG or JPEG using the image field.")
+        selected = body.get("model")
         image = None
         if "image" in body:
-            if body.get("model") not in tuple(cli_cloud.COMMANDS):
-                raise ValueError("Choose Claude Code CLI or Codex CLI for images.")
+            if (not isinstance(selected, str) or selected in ("auto", "search", "offline")
+                    or (selected in CLOUD and selected not in cli_cloud.COMMANDS)):
+                raise ValueError("Choose an installed vision model, Claude Code CLI or Codex CLI for images.")
             image = cli_image.parse(body["image"])
         # Bind retries to the client intent, including file order and the *original*
         # blank chat ID. The chosen model and a new chat ID are server decisions.
@@ -335,7 +343,17 @@ class Engine:
             previous, prefs, files = self._submit_reads(receipt, chat, expected, ids)
             if previous:
                 return previous
-            size = len(prompt) + sum(len(f["content"]) for f in files)
+            # A lost receipt remains replayable even if the model was removed.
+            # New image jobs must target an explicit model, never Auto.
+            if image and selected not in cli_cloud.COMMANDS and not any(
+                    m["name"] == selected and providers.supports_vision(m)
+                    for m in inventory["models"]):
+                raise ValueError("Choose an installed vision model, Claude Code CLI or Codex CLI for images.")
+            question = prompt
+            if imported:
+                harness = self.skills.get(key)
+                question = skill_library.PREFIX + harness["content"] + skill_library.REQUEST + prompt
+            size = len(question) + sum(len(f["content"]) for f in files)
             route = decide(body.get("model", "auto"), inventory, prefs, size, bool(files))
             plan = None
             if route.model not in (*CLOUD, "offline", "search"):
@@ -361,10 +379,18 @@ class Engine:
                     raise ValueError(
                         "This harness needs a chat model. Choose Direct to use File search."
                     )
-                prepared, skills = harnesses.prepare(
-                    key, prompt, files, remote=route.model in CLOUD,
-                    limit=compute.input_limit(plan) if plan else LOCAL_LIMIT,
-                )
+                limit = compute.input_limit(plan) if plan else LOCAL_LIMIT
+                if imported:
+                    if plan and len(question) > limit:
+                        raise ValueError(f"This skill and question need {len(question):,} characters. "
+                                         f"Use a shorter skill or question to fit the {limit:,}-character local budget.")
+                    prepared, sampled = harnesses.direct_details(
+                        question, files, remote=route.model in CLOUD, limit=limit)
+                    skills = ["Reviewed instructions · SHA-256 " + key[6:18]]
+                else:
+                    prepared, skills = harnesses.prepare(
+                        key, prompt, files, remote=route.model in CLOUD, limit=limit,
+                    )
             work = dict(
                 chat=chat,
                 started=time.monotonic(),
@@ -382,7 +408,8 @@ class Engine:
             )
             events = [("route", route.reason)]
             if image:
-                events.append(("image", "Attached one " + image.mime + " for review. Image is not saved in chat."))
+                destination = "CLI review" if route.model in CLOUD else "local Ollama"
+                events.append(("image", f"Attached one {image.mime} for {destination}. Image is not saved in chat."))
             if plan:
                 events.append(("compute", compute.summary(plan)))
             for f in files:
@@ -391,7 +418,7 @@ class Engine:
                 events.append(("tool", f"Selected passages from {sampled} of {len(files)} sources "
                                        "to fit the local context budget."))
             if route.model not in ("search", "offline"):
-                events.append(("harness", harness["name"]))
+                events.append(("harness", harness["name"], key if imported else None))
                 events.extend(("skill", step) for step in skills)
             status = "running"
             if route.model in CLOUD:
@@ -723,7 +750,8 @@ class Engine:
                 # visible streaming is off. Text is still buffered.
                 answer = providers.chat(model, messages, work["stream"], emit, stop,
                                         plan=plan, report=log, usage=usage,
-                                        tick=lambda: emit(""))
+                                        tick=lambda: emit(""),
+                                        **({"image": work["image"]} if work.get("image") else {}))
                 self._invalidate_inventory()
             with self.lock:
                 # chat() raises once stop is set, so a returned answer is whole.
@@ -935,6 +963,8 @@ class Engine:
             if self.store.prefs()["cloud"] != "ask":
                 raise ValueError("Choose Ask before cloud to check sign-in.")
             return cli_cloud.check_account(body.get("provider"), self.closing)
+        if action.startswith("skills/"):
+            return self.skills.change(action[7:], body)
         if action.startswith("memory/"):
             return self.memory.change(action[7:], body)
         if action.startswith("workflow/"):

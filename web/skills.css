@@ -1,0 +1,24 @@
+.skill-entry { margin: 12px 0 16px; }
+.skill-screen, .skill-screen form { display: grid; gap: 13px; min-width: 0; overflow-wrap: anywhere; }
+.skill-screen input, .skill-screen textarea {
+  width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line);
+  color: var(--ink); font: inherit; background: var(--panel); border-radius: 10px;
+}
+.skill-screen textarea { resize: vertical; }
+.skill-screen small { line-height: 1.55; }
+#inside #skill-results { overflow: auto; max-height: 42dvh; margin: 0; }
+#skill-results button { text-align: left; width: 100%; }
+#skill-results span { flex: 1; }
+#skill-results p { padding: 14px; }
+#skill-alert { color: var(--warm); margin: 0; }
+.local-preview {
+  min-width: 0; margin: 0; max-height: 36dvh; overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; font: 13px/1.6 ui-monospace, monospace; user-select: text;
+  padding: 14px; background: var(--panel); border-radius: 10px;
+}
+.harness-desc, .harness-body strong { overflow-wrap: anywhere; }
+#harness-name { max-width: min(25vw, 160px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.hero .home-tools { margin-top: 11px; justify-content: center; }
+.hero .home-tools button { color: var(--dim); padding: 6px 12px; border: 1px solid var(--line); }
+.hero .home-tools button:hover { color: var(--ink); }

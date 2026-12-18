@@ -1,4 +1,5 @@
 """File actions only: fixed, reviewed file steps with no local model and no model call."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -75,6 +76,7 @@ class OfflineAgentTests(unittest.TestCase):
         done = self.step("approve", move)
         self.assertEqual((done["phase"], done["outcome"]), ("done", "complete"))
         self.assertEqual(self.files(), ["done.txt"])
+        self.assertEqual(done["verification"], dict(size=11, revision=hashlib.sha256(b"hello notes").hexdigest()))
         self.infer.assert_not_called()
 
     def test_copy_mkdir_and_folder_copy(self):
@@ -97,6 +99,39 @@ class OfflineAgentTests(unittest.TestCase):
                 self.assertEqual(turn["outcome"], "complete")
                 self.assertEqual(self.files(), expected)
                 self.step("cancel", turn)
+        self.infer.assert_not_called()
+
+    def test_verified_copy_and_late_destination_conflict(self):
+        goal = "Create a folder called Archive and copy notes.txt into it"
+        mkdir = self.plan(goal)
+        self.assertFalse((self.root / "Archive").exists())
+        made = self.step("approve", mkdir)
+        copy = self.step("next", made)
+        destination = self.root / "Archive/notes.txt"
+        self.assertNotIn("verification", copy)
+        destination.write_bytes(b"human edit")
+        blocked = self.step("approve", copy)
+        self.assertEqual(blocked["outcome"], "failed")
+        self.assertNotIn("verification", blocked)
+        self.assertEqual(destination.read_bytes(), b"human edit")
+        with self.assertRaises(ValueError):
+            self.step("approve", copy)
+        self.step("cancel", blocked)
+        proposal = self.plan("Copy notes.txt to copy.txt")
+        data = "日本語\r\n".encode()
+        (self.root / "notes.txt").write_bytes(data)
+        done = self.step("approve", proposal)
+        self.assertEqual((self.root / "copy.txt").read_bytes(), data)
+        self.assertEqual(done["verification"], dict(size=len(data), revision=hashlib.sha256(data).hexdigest()))
+        self.infer.assert_not_called()
+
+    def test_cancel_preserves_only_approved_steps(self):
+        goal = "Create a folder called Archive and copy notes.txt into it"
+        self.step("cancel", self.plan(goal))
+        self.assertEqual(self.files(), ["notes.txt"])
+        made = self.step("approve", self.plan(goal))
+        self.step("cancel", self.step("next", made))
+        self.assertEqual(self.files(), ["Archive", "notes.txt"])
         self.infer.assert_not_called()
 
     def test_declines_before_any_tool_exists(self):
@@ -160,6 +195,7 @@ function element(tag) {
     addEventListener(type, listener) { this[type] = listener },
     setAttribute(key, value) { this[key] = value },
     removeAttribute(key) { delete this[key] },
+    focus() { this.focused = true },
     remove() { this.isConnected = false },
     append(child) { this.children.push(child) },
     replaceChildren(...children) { this.children = children },
@@ -363,6 +399,46 @@ function type(text) { field('goal').value = text; field('form').input() }
   await flush();
   assert.equal(field('plan').disabled, true);
   assert.equal(field('goal').value, 'Summarize private.txt');
+  // Draft templates require an explicit click and never send or run a step.
+  await open(ready);
+  const initial = calls.length;
+  const samples = field('choices').children;
+  assert.equal(field('examples').hidden, false);
+  samples[0].click();
+  assert.equal(field('model').value, OFF);
+  assert.equal(field('goal').value, 'Create a folder called Samples');
+  assert(field('goal').focused);
+  samples.at(-1).click();
+  assert.equal(field('goal').value, 'Create a folder called Archive and copy notes.txt into it');
+  type('Read my.txt');
+  samples[1].click();
+  assert.equal(field('goal').value, 'Read my.txt');
+  assert.equal(calls.length, initial);
+  const copy = {id:'q', step:2, goal:'Copy notes.txt into Archive', model:OFF, phase:'review',
+    tool:'file_copy', arguments:{path:'notes.txt',destination:'Archive/notes.txt'}, routed:'folder_copy'};
+  reply = {...none, turn:copy};
+  await click('refresh');
+  assert.match(field('effect').textContent, /when you approve/);
+  assert.match(field('note').textContent, /Cancel keeps the folder/);
+  assert.equal(field('approve').textContent, 'Allow copy');
+  assert.equal(field('proof').hidden, true);
+  const verified = {...copy, phase:'done', outcome:'complete', verification:{size:3,revision:'f'.repeat(64)},
+    result:{path:'Archive/notes.txt',size:3,warning:'Check disk'}};
+  reply = {...none, turn:verified};
+  await click('approve');
+  assert.deepEqual(calls.at(-1), ['agent/approve',{id:'q'}]);
+  assert.equal(field('proof').hidden, false);
+  assert.match(field('proof-check').textContent, /3 bytes matched/);
+  assert.match(field('proof-hash').textContent, /ffff/);
+  assert.equal(field('result').children.at(-1).textContent, 'Check disk');
+  for (const update of [{outcome:'failed'}, {outcome:'partial'}, {verification:undefined}]) {
+    reply = {...none, turn:{...verified,...update}};
+    await click('refresh');
+    assert.equal(field('proof').hidden, true);
+    assert.equal(field('proof-check').textContent, '');
+  }
+  await open({...none, offline:undefined});
+  assert.equal(field('examples').hidden, true);
   console.log('offline checks passed');
 })().catch(error => {console.error(error); process.exitCode = 1});
 """

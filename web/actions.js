@@ -27,7 +27,7 @@ function findContent(query, hasLinks) {
         const type = file ? 'Line ' + item.line : item.field === 'question' ? 'Question' : 'Answer';
         return btn('match', i, icon(file ? 'file' : 'chat') +
           `<span class="result-text"><span class="line"><strong class="cut">${e(item.title)}</strong>
-          <small>${e(type)}</small></span><span class="excerpt">${highlightText(item.snippet, query)}</span></span>`
+          <small>${e((item.partial ? 'Partial match · ' : '') + type)}</small></span><span class="excerpt">${highlightText(item.snippet, query)}</span></span>`
           + icon('enter'), 'quick-result');
       }).join('');
       if (!$('results').querySelector('.current')) target.querySelector('button')?.classList.add('current');

@@ -9,12 +9,23 @@ final class App: NSObject, NSApplicationDelegate {
     var quitting = false
     private var stoppingExample = false
 
+    lazy var selectionShortcut = SelectionShortcut { [weak self] text in
+        guard let self, !self.quitting else { return }
+        if !App.smoke { NSApp.activate(ignoringOtherApps: true) }
+        self.native()
+        self.sessions[false]?.ask(text: text)
+    }
+
     static func main() {
         let app = NSApplication.shared
         let delegate = App()
         app.setActivationPolicy(.regular)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if !App.smoke { NSApp.servicesProvider = selectionShortcut }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -28,6 +39,10 @@ final class App: NSObject, NSApplicationDelegate {
         let app = menu("AI OS")
         app.addItem(withTitle: "About AI OS", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
+        let services = NSMenu(title: "Services")
+        app.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
+        NSApp.servicesMenu = services
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide AI OS", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit AI OS", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = menu("File")
@@ -35,6 +50,7 @@ final class App: NSObject, NSApplicationDelegate {
         file.addItem(withTitle: "Open Example Container", action: #selector(example), keyEquivalent: "2")
         file.addItem(withTitle: "Stop Example Container…", action: #selector(stopExample), keyEquivalent: "")
         file.addItem(.separator())
+        if !App.smoke { selectionShortcut.install(in: file) }
         file.addItem(withTitle: "Ask AI OS About Copied Text", action: #selector(askCopied), keyEquivalent: "")
         file.addItem(withTitle: "Ask AI OS About Files…", action: #selector(askFiles), keyEquivalent: "o")
         file.addItem(.separator())
@@ -122,6 +138,7 @@ final class App: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if !quitting {
             quitting = true
+            selectionShortcut.stop()
             Task {
                 for session in sessions.values { await session.stop() }
                 sender.reply(toApplicationShouldTerminate: true)
@@ -182,9 +199,8 @@ final class Workspace: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
                 defer { openingSelection = false }
                 guard urls.count <= 4 else { throw LaunchFailure("Choose up to four text files.") }
                 if urls.isEmpty {
-                    guard text.unicodeScalars.prefix(6001).count <= 6000, !text.contains("\0"),
-                          !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        throw LaunchFailure("Copy up to 6,000 characters of plain text first.")
+                    guard SelectionShortcut.accepts(text) else {
+                        throw LaunchFailure("Select or copy up to 6,000 characters of plain text first.")
                     }
                 }
                 let files = try await Task.detached { try urls.map(Self.readSelection) }.value
@@ -283,6 +299,10 @@ final class Workspace: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
                 origin = url
                 let config = WKWebViewConfiguration()
                 config.websiteDataStore = .nonPersistent()
+                if !example {
+                    config.userContentController.addScriptMessageHandler(ModelSetup(self), contentWorld: .page, name: "aiOSSetup")
+                    config.userContentController.addScriptMessageHandler(LocalMedia(self), contentWorld: .page, name: "aiOSMedia")
+                }
                 let web = configured(config)
                 browser = web
                 window.contentView = web
@@ -353,6 +373,34 @@ final class Workspace: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
                         """, arguments: ["sample": sample], in: nil, contentWorld: .page)
                     guard valid as? Bool == true else { throw LaunchFailure("Ask AI OS review failed.") }
                     print("AI OS selection review OK")
+                }
+                if !example && CommandLine.arguments.contains("--check-media") {
+                    let valid = try await webView.callAsyncJavaScript("""
+                        const handler = window.webkit.messageHandlers.aiOSMedia;
+                        let rejected = false;
+                        try { await handler.postMessage({path: 'not-an-input'}); } catch { rejected = true; }
+                        return rejected && (await handler.postMessage('choose')) === null;
+                        """, arguments: [:], in: nil, contentWorld: .page)
+                    guard valid as? Bool == true else { throw LaunchFailure("Local media bridge test failed.") }
+                    try await Task.detached { try LocalMedia.checkExtraction() }.value
+                }
+                if !example && CommandLine.arguments.contains("--check-shortcut") {
+                    let sample = "Service review </textarea> & 日本語"
+                    try app.selectionShortcut.checkService(sample: sample)
+                    let ok = try await webView.callAsyncJavaScript("""
+                        for (let i = 0; i < 100; ++i) {
+                            const form = document.querySelector('#action-form');
+                            if (form) {
+                                const matches = form.querySelector('#action-text')?.value === sample;
+                                form.querySelector('[data-act=close]')?.click();
+                                return matches;
+                            }
+                            await new Promise(resolve => setTimeout(resolve, 100));
+                        }
+                        return false;
+                        """, arguments: ["sample": sample], in: nil, contentWorld: .page)
+                    guard ok as? Bool == true else { throw LaunchFailure("Selection service review failed.") }
+                    print("AI OS selection service OK")
                 }
                 if CommandLine.arguments.contains("--check-monitor") {
                     let opened = try await webView.callAsyncJavaScript("""

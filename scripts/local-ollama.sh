@@ -4,6 +4,14 @@ set -eu
 umask 077
 ROOT="$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd -P)"
 runtime="$ROOT/.runtime"
+if [[ -n "${AIOS_OLLAMA_RUNTIME:-}" ]]; then
+    [[ "$AIOS_OLLAMA_RUNTIME" = /* && -d "$AIOS_OLLAMA_RUNTIME" && ! -L "$AIOS_OLLAMA_RUNTIME" ]] || exit 1
+    runtime="$(cd "$AIOS_OLLAMA_RUNTIME" && pwd -P)"
+    [[ "$runtime" != / && "$runtime/" != "$ROOT/"* && "$runtime/" != *.app/Contents/* ]] || exit 1
+elif [[ "$ROOT" = *.app/Contents/Resources/AIOS ]]; then
+    echo 'Open the Model library in AI OS to set up Ollama.' >&2
+    exit 1
+fi
 bin="$runtime/ollama/ollama"
 pid_file="$runtime/ollama.pid"
 log="$runtime/ollama.log"
@@ -46,8 +54,13 @@ install_cli() {
         if [ "${AIOS_OFFLINE:-0}" = 1 ] || [ "${AIOS_METERED:-0}" = 1 ]; then
             fail 'Runtime download paused for this connection.'
         fi
-        curl -q --fail --location --show-error --proto '=https' --retry 3 --continue-at - \
-            "https://github.com/ollama/ollama/releases/download/v$version/ollama-darwin.tgz" -o "$archive"
+        curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 3 \
+            --connect-timeout 20 --speed-limit 100 --speed-time 60 --continue-at - \
+            "https://github.com/ollama/ollama/releases/download/v$version/ollama-darwin.tgz" -o "$archive" &
+        local transfer=$!
+        trap 'kill "$transfer" 2>/dev/null || true; exit 130' INT TERM
+        wait "$transfer" || fail 'Download interrupted. Check the connection and try again to resume.'
+        trap - INT TERM
     fi
     if [ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" != "$sha" ]; then
         rm -f "$archive"
@@ -111,6 +124,7 @@ case "${1:-status}" in
             HOME="$account_home" python3 -E -B -m system.helper_setup
         fi
         ;;
+    install) install_cli ;;
     start) start_server ;;
     serve) installed; select_device; exec "$bin" serve ;;
     stop) stop_server ;;
@@ -119,5 +133,5 @@ case "${1:-status}" in
         curl -q -fsS --noproxy '*' --max-time 5 "http://$host/api/tags"
         printf '\n'
         ;;
-    *) fail 'Usage: ./scripts/local-ollama.sh {setup|runtime|start|serve|stop|status}' ;;
+    *) fail 'Usage: ./scripts/local-ollama.sh {setup|runtime|install|start|serve|stop|status}' ;;
 esac

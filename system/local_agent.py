@@ -749,6 +749,9 @@ class LocalAgent:
                             + "; ".join(problems) + ". Inspect both paths before retrying.")[:600])
                     else:
                         if snap:
+                            # Only a successful read-back earns evidence in the UI. Use
+                            # the checked source snapshot, never a model or tool claim.
+                            turn["verification"] = dict(size=size, revision=snap["source"]["revision"])
                             verb = "Copied " if name == "file_copy" else "Moved "
                             self.facts.append(verb + args["path"] + " to " + args["destination"] + ". Verified "
                                               + str(size) + " identical bytes"

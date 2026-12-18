@@ -25,6 +25,9 @@ class CloudCliClientTests(unittest.TestCase):
     def test_image_draft_and_decoded_review(self):
         self.check("images")
 
+    def test_offline_vision_attachment_and_lost_capability(self):
+        self.check("localVision")
+
     def test_cli_and_api_choices_are_distinct_and_require_ask(self):
         self.check("choices")
 
@@ -46,6 +49,44 @@ const config = (cloud=providers, prefs='ask', reviews=[]) => base({
   cloud_models: Object.fromEntries(providers.map(id => [id, '<' + id + '>'])),
 });
 const cases = {
+  async localVision() {
+    const state = config([], 'off');
+    state.inventory = {online:true, cloud:[], models:[
+      {name:'local', capabilities:['completion','vision'], size:100},
+      {name:'other', capabilities:['completion'], size:50}
+    ]};
+    await syncNow(state, []);
+    run('showModels()');
+    assert.match(elements.inside.innerHTML, /Vision/);
+    assert.equal(run('canAttachImage()'), false);
+    await run("action('use', 'local')");
+    await run("action('attach', '')");
+    assert.match(elements.inside.innerHTML, /pick-image/);
+    assert.match(elements.inside.innerHTML, /local Ollama/);
+    assert.doesNotMatch(elements.inside.innerHTML, /CLI review/);
+    ctx.FileReader = class {
+      readAsDataURL(file) { this.result = 'data:image/png;base64,' + file.bytes; this.onload(); }
+    };
+    run('close()');
+    await run("attachImage({type:'image/png',size:2,name:'local.png',bytes:'YWI='})");
+    type('describe');
+    await run("action('use', 'other')");
+    assert.ok(elements.send.disabled);
+    await run("action('use', 'local')");
+    assert.ok(!elements.send.disabled);
+    const sending = submit();
+    await flush();
+    const op = take('submit');
+    assert.equal(op.body.model, 'local');
+    assert.equal(op.body.image, 'YWI=');
+    reply(op, {error:'test'}, 400);
+    await sending;
+    state.inventory.models[0].capabilities = ['completion'];
+    await syncNow(state, []);
+    assert.ok(elements.send.disabled);
+    assert.match(elements.extras.innerHTML, /local vision/);
+    assert.equal(open('review').length, 0);
+  },
   async images() {
     const model = 'codex-cli', reviews = [{id:R, chat:A, model, title:'Q'}];
     await syncNow(config(providers, 'ask', reviews), []);

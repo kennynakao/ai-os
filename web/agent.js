@@ -4,7 +4,7 @@
   const link = document.createElement('button');
   link.type = 'button';
   link.id = 'agent-open';
-  link.title = 'Local agent';
+  link.title = 'Agent · Review file actions with or without a model';
   link.setAttribute('aria-label', link.title);
   link.setAttribute('aria-haspopup', 'dialog');
   link.innerHTML = icon('magic') + '<span>Agent</span>';
@@ -60,7 +60,7 @@
           <ul id="agent-trash-list"></ul>
         </section>
         <div id="agent-info" hidden>
-          <div class="line"><strong id="agent-setup"></strong>
+          <div id="agent-helper" class="line"><strong id="agent-setup"></strong>
             <progress id="agent-progress" aria-label="Qwen download" max="100" hidden></progress></div>
           <small id="agent-message"></small>
           <button id="agent-setup-retry" type="button" hidden>Retry setup</button>
@@ -69,11 +69,17 @@
           <small>Agent folder <bdi id="agent-root"></bdi></small>
         </div>
         <form id="agent-form" autocomplete="off" hidden>
-          <label for="agent-model">Local model</label>
+          <section id="agent-examples" aria-label="File action examples" hidden>
+            <strong>Try a file action without a model</strong>
+            <small id="agent-template-help">Choose an example to fill in a request.</small>
+            <div id="agent-choices"></div>
+            <small>New folder works in an empty folder. For the other examples, put notes.txt in the Agent folder above or use your own UTF-8 text file.</small>
+          </section>
+          <label for="agent-model">Planning mode</label>
           <select id="agent-model"></select>
           <label for="agent-goal">What would you like to do?</label>
           <textarea id="agent-goal" rows="3" maxlength="900" placeholder="Find my meeting notes in the agent folder and summarize them."></textarea>
-          <small>Review each step before it runs.</small>
+          <small>Proposing a step does not run it. Review each step before allowing it.</small>
           <small id="agent-offline-hint" hidden></small>
           <div class="line"><span class="spacer"></span>
             <button id="agent-plan" type="submit" class="primary">Propose step</button></div>
@@ -87,6 +93,7 @@
           <p id="agent-answer"></p>
           <div id="agent-action">
             <strong id="agent-tool"></strong>
+            <p id="agent-effect"></p>
             <pre id="agent-target" aria-label="Target from the last page read" tabindex="0" hidden></pre>
             <pre id="agent-arguments" aria-label="Exact tool arguments" tabindex="0"></pre>
             <div id="agent-preview" hidden>
@@ -94,6 +101,12 @@
               <pre id="agent-diff" aria-label="Before and after diff" tabindex="0"></pre>
             </div>
           </div>
+          <section id="agent-proof" aria-label="File verification" hidden>
+            <strong>Checked after the step</strong>
+            <p id="agent-proof-path"></p>
+            <small id="agent-proof-check"></small>
+            <small id="agent-proof-hash"></small>
+          </section>
           <div id="agent-result"></div>
           <small id="agent-note"></small>
           <div class="line">
@@ -117,12 +130,39 @@
     let offline = null, picked = '', choices = 0, polling = false;
     const current = () => dialog.open && panel.isConnected;
 
+    // Templates only fill a draft. No plan or tool request leaves this handler.
+    const examples = [
+      ['New folder', 'Create a folder called Samples'],
+      ['Read', 'Read notes.txt'],
+      ['Copy', 'Copy notes.txt to copy.txt'],
+      ['Rename', 'Rename notes.txt to done.txt'],
+      ['Folder + copy', 'Create a folder called Archive and copy notes.txt into it'],
+    ];
+    let template = '';
+    for (const [label, text] of examples) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.title = text;
+      button.addEventListener('click', () => {
+        if (!current() || !offline || busy || stale || turn || (goal.value && goal.value !== template)) return;
+        model.value = picked = offline.id;
+        goal.value = template = text;
+        field('error').textContent = '';
+        field('status').textContent = 'File actions only · no model';
+        offlineHint();
+        controls();
+        goal.focus();
+      });
+      field('choices').append(button);
+    }
+
     function offlineHint() {
       const on = !!offline && model.value === offline.id;
+      goal.placeholder = on ? 'Create a folder called Samples' : 'Find my meeting notes in the agent folder and summarize them.';
       field('offline-hint').hidden = !on;
       field('offline-hint').textContent = on
-        ? offline.hint + ' Only exact requests work, for example: ' +
-          offline.examples.map(e => '“' + e + '”').join(', ') + '. Summaries and other requests need a model.'
+        ? 'Use exact requests like “' + offline.examples[0] + '”. Summaries need a model.'
         : '';
     }
 
@@ -167,6 +207,11 @@
       undo.disabled = blocked || !turn?.undo;
       lastUndo.disabled = blocked || !!turn || !last?.undo;
       model.disabled = blocked || !choices;
+      field('examples').hidden = !offline || !!turn;
+      const custom = !!goal.value && goal.value !== template;
+      field('template-help').textContent = custom ? 'Clear your request to try another example.'
+        : 'Choose an example to fill in a request.';
+      for (const button of field('choices').children) button.disabled = blocked || custom;
       // A setup poll can finish while the user is composing a goal.
       goal.disabled = busy && !polling;
       plan.disabled = blocked || !!turn || !model.value || !goal.value.trim();
@@ -188,6 +233,7 @@
         : '';
       lastUndo.hidden = !last?.undo;
       field('info').hidden = false;
+      field('helper').hidden = field('message').hidden = setup.state === 'disabled';
       field('setup').textContent = 'Qwen helper · ' + setup.state;
       field('message').textContent = setup.message;
       field('setup-retry').hidden = !['failed', 'deferred', 'unavailable'].includes(setup.state);
@@ -198,7 +244,7 @@
       else progress.removeAttribute('value');
       field('tools').textContent = 'Desktop ' + (desktop ? 'available' : 'off') +
         '   ·   Browser ' + (browser ? 'available' : 'off');
-      field('root').textContent = root;
+      field('root').textContent = visible(root);
       form.hidden = !!turn;
       field('turn').hidden = !turn;
       const output = field('result');
@@ -252,10 +298,32 @@
       if (!['review', 'result', 'done'].includes(phase)) throw new Error('Unknown agent state.');
       field('status').textContent = done ? outcomes[turn.outcome] || 'Finished' : label[phase] + step;
       field('context').textContent = (offline && turn.model === offline.id ? offline.label : turn.model) +
-        ' · ' + turn.goal;
-      field('answer').textContent = turn.answer || '';
+        ' · ' + visible(turn.goal);
+      field('answer').textContent = visible(turn.answer || '');
       field('action').hidden = done;
       field('tool').textContent = tool || '';
+      const args = turn.arguments || {};
+      const effects = {
+        file_read: 'Read the current text. This step does not edit it.',
+        file_mkdir: 'Create one new folder. An existing name blocks this step.',
+        file_copy: 'Read the source when you approve, then copy it. An existing destination blocks the copy.',
+        file_move: 'Move the file and remove its original name. Agent checks the source revision first and refuses to overwrite a destination.',
+        file_write: args.revision ? 'Replace the file only if its content still matches the reviewed revision.'
+          : 'Create a new text file. An existing name blocks this step.',
+        file_replace: 'Replace one matching passage only if the file still matches the reviewed revision.',
+        file_trash: 'Remove this revision from its folder and keep a copy in Agent Trash.',
+      };
+      field('effect').textContent = review ? effects[tool] || '' : '';
+      // A result object alone is insufficient. Failed checks can also include tool output.
+      const proof = turn.verification;
+      const checked = (phase === 'result' || (done && turn.outcome === 'complete')) &&
+        ['file_copy', 'file_move'].includes(tool) && Number.isSafeInteger(proof?.size) &&
+        proof.size >= 0 && /^[0-9a-f]{64}$/.test(proof.revision);
+      field('proof').hidden = !checked;
+      field('proof-path').textContent = checked ? visible(args.path) + ' → ' + visible(args.destination) : '';
+      field('proof-check').textContent = checked ? proof.size + (proof.size === 1 ? ' byte' : ' bytes') + ' matched the source. ' +
+        (tool === 'file_copy' ? 'The original was unchanged.' : 'The original name was free.') : '';
+      field('proof-hash').textContent = checked ? 'SHA-256  ' + proof.revision : '';
       field('target').hidden = !turn.target;
       field('target').textContent = turn.target ? 'Page and control from the browser\n' + json(turn.target) : '';
       field('arguments').textContent = done ? '' : json(turn.arguments || {});
@@ -263,9 +331,10 @@
       // Destructive file edits always show a bounded before-and-after diff.
       const change = review ? turn.preview : null;
       field('preview').hidden = !change;
+      const lines = n => n + (n === 1 ? ' line' : ' lines');
       field('impact').textContent = change
-        ? 'Change to ' + visible(change.path) + ': ' + change.deleted_lines + ' lines deleted, ' +
-          change.added_lines + ' lines added (' + change.before_bytes + ' → ' + change.after_bytes + ' bytes). ' +
+        ? 'Change to ' + visible(change.path) + ' · ' + lines(change.deleted_lines) + ' deleted, ' +
+          lines(change.added_lines) + ' added (' + change.before_bytes + ' → ' + change.after_bytes + ' bytes). ' +
           change.backup + (change.coverage === 'partial' ? ' Only the beginning of this file reached the planner.' : '')
         : '';
       field('diff').textContent = change ? visible(change.diff) || '(no textual change)' : '';
@@ -281,23 +350,44 @@
           const text = document.createElement('pre');
           text.textContent = json(details);
           text.tabIndex = 0;
-          output.append(text);
+          if (checked) {
+            const raw = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = 'Tool output';
+            raw.append(summary);
+            raw.append(text);
+            output.append(raw);
+            if (details.warning) {
+              const warning = document.createElement('p');
+              warning.textContent = visible(details.warning);
+              output.append(warning);
+            }
+          } else output.append(text);
         }
       }
-      field('note').textContent = review ? 'Check the tool and its arguments. Allow runs this step once.'
+      field('note').textContent = review ? 'Approval runs this step once.'
         : done ? ''
         : turn.routed && turn.routed !== 'summarize'
           ? 'Next step proposes the next fixed file action from your request. You’ll review it before it runs.'
         : 'Next step asks the model for a proposal. You’ll review it before it runs.';
       if (review && change && change.deleted_lines > 0) {
-        field('note').textContent = 'This step deletes ' + change.deleted_lines +
-          ' lines. Check the diff. A backup is kept and Undo is offered after it runs.';
+        field('note').textContent = 'This step deletes ' + lines(change.deleted_lines) +
+          '. Check the diff. ' + (tool === 'file_trash'
+            ? 'Restore from Trash requires a free original name.'
+            : 'Undo checks that the edited version is still in place.');
       }
       if (review && turn.routed) {
-        field('note').textContent += ' Direct file action from your request. The model did not choose it.';
+        field('note').textContent += ' Your request sets the action. The model did not choose it.';
       }
       if (review && ['file_move', 'file_copy'].includes(tool)) {
-        field('note').textContent += ' Verification reads both paths and checks the destination folder for unexpected changes.';
+        field('note').textContent += ' Afterward, Agent checks the destination bytes and the original path.';
+      }
+      if (turn.routed === 'folder_copy' && tool === 'file_mkdir' && review) {
+        field('note').textContent += ' The copy needs a separate approval.';
+      }
+      if (!done && (step > 1 || phase === 'result')) {
+        field('note').textContent += turn.routed === 'folder_copy'
+          ? ' Cancel keeps the folder you created.' : ' Cancel leaves completed steps in place.';
       }
       if (review && turn.target) {
         field('note').textContent = 'Check this page and control. Sites can receive text immediately, and clicks may submit forms.';
@@ -305,6 +395,9 @@
       if (review && tool.startsWith('desktop_')) {
         field('note').textContent = 'Check the guest screen and keyboard focus. This action can affect other guest apps.';
       }
+      allow.textContent = ({file_copy: 'Allow copy', file_mkdir: 'Create folder', file_move: 'Allow move',
+        file_read: 'Allow read', file_trash: 'Move to Trash', file_replace: 'Allow edit',
+        file_write: args.revision ? 'Allow edit' : 'Create file'})[tool] || 'Allow step';
       allow.hidden = !review;
       next.hidden = phase !== 'result';
       cancel.textContent = done ? 'New goal' : 'Cancel';
@@ -330,7 +423,7 @@
         if (!current()) return;
         // A status refresh can show another device's active turn. Closing
         // that turn must not discard an unsent draft composed in this tab.
-        if (action === 'plan' && data.turn) goal.value = '';
+        if (action === 'plan' && data.turn) goal.value = template = '';
         show(data);
         stale = false;
       } catch (err) {

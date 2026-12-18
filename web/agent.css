@@ -65,3 +65,26 @@
   #agent-turn .line { gap: 4px; flex-wrap: wrap; }
   #agent-turn button { padding-inline: 8px; font-size: 13px; }
 }
+#agent-examples, #agent-proof {
+  display: grid;
+  gap: 5px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--wash);
+  overflow-wrap: anywhere;
+}
+#agent-choices { display: flex; flex-wrap: wrap; gap: 6px; margin: 3px 0; }
+#agent-choices button {
+  color: var(--warm);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 5px 9px;
+  font-size: 13px;
+}
+#agent-choices button:hover { background: var(--wash); }
+#agent-proof strong, #agent-result summary { color: var(--warm); }
+#agent-proof-hash { font: 12px/1.5 ui-monospace, monospace; }
+#agent-proof-path, #agent-proof-hash, #agent-root { direction: ltr; overflow-wrap: anywhere; }
+#agent-result summary { cursor: pointer; font-size: 13px; }
+#agent-effect { margin-top: 4px; color: var(--ink); }
+#agent-panel :is(#agent-context, #agent-answer) { overflow-wrap: anywhere; }

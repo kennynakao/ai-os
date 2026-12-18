@@ -6,6 +6,8 @@ Version 0.9 stores the workspace as one authenticated, encrypted file. The Conte
 
 Version 0.9.1 added message receipts to the encrypted workspace. A receipt links a send attempt to its saved conversation. Version 0.9.2 adds upload receipts when you first import or save a file through the updated client. Each receipt contains a random request ID, a digest of the selection, the resulting file IDs and a timestamp. It contains no extra copy of the text or filenames. A new upload removes receipts older than seven days.
 
+Version 0.9.4 saves installed instructions, skill names and source links in the encrypted workspace. The table is omitted when empty. Builds through 0.9.3 cannot open a snapshot containing installed skills. Remove all skills in 0.9.4 to omit the table on the next save. Names of previously used skills and their identifiers remain in the activity for the corresponding chats.
+
 **Back up before upgrading.** Version 0.9.0 cannot open snapshots containing message receipts. Version 0.9.1 cannot open snapshots containing upload receipts. Keep the pre-upgrade workspace, lock file and matching key together in a protected backup. To roll back, restore that backup separately. Changes since the backup remain in the newer workspace.
 
 Stop the old app or shut down the VM. Keep a protected backup. For an existing Linux guest, back up the stopped VM disk. For a direct Mac workspace, back up the closed data directory including any SQLite sidecar files. Earlier backups can still contain plaintext.

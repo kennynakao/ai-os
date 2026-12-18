@@ -8,13 +8,27 @@ Unzip the project and open **macos/Build AI OS.command** with the [build prerequ
 
 Try **File → Open Example Container** (⌘2) with Docker Desktop, then press **⌘K** and search for **Aster**. Return to your own workspace with **⌘1**. Docker is optional for the main app.
 
+## New in 0.9.4
+
+- **Install a skill** on the home screen accepts a public GitHub repository, folder, or `SKILL.md` link. Choose a skill, review the text, then click **Install skill**. You can also paste instructions offline. **Use in chat** selects the skill. Choose **Direct** to stop using it.
+- **Set up a model** opens guided Ollama setup. You can pause the engine download, review the model size, and return to your draft.
+- Press **Control–Option–A** to ask about a selection. Use the paperclip to extract text from PDFs and images on your Mac, or choose an installed **Vision** model for image questions.
+- **Try file actions** opens five editable examples. Copies and moves show the verified byte count and SHA-256 digest after the files match.
+- Search now finds partial words, Japanese substrings and numbers inside units. Weaker matches are labelled **Partial match**.
+
+See the [Mac guide](docs/mac-app.md#install-a-skill) for permissions, limits and privacy.
+
 ## Other editions
 
 AI OS is a Linux desktop preview with local AI chat, an installed-model picker, five built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
 
 **[Older Mac VM preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
-## Upgrading to 0.9.3
+## Upgrading to 0.9.4
+
+Quit AI OS and [back up your workspace and matching key](docs/vault.md#before-upgrading) before replacing the app. Existing 0.9.3 workspaces open in 0.9.4. The first saved skill adds an encrypted table that 0.9.3 cannot read. For a rollback, use your separate backup or remove all skills in the new version before switching back. Your chats survive skill removal.
+
+### Previous releases
 
 Version 0.9.3 keeps the 0.9.2 workspace format and adds [cloud chat through signed-in CLIs](#cloud-chat-without-api-keys). Stop the old app and [back up the workspace and matching key](docs/vault.md#before-upgrading) before starting it. Refresh any open clients after upgrading. After the first upload using this client, 0.9.1 cannot open the updated workspace.
 
@@ -54,7 +68,7 @@ Use **Open Existing VM.command** for an installed AI OS disk or **Desktop.comman
 
 ## Ask AI OS from the desktop
 
-On the [Linux Xfce desktop](docs/desktop-actions.md), highlight a paragraph and press **Ctrl+Alt+A**. In Files, right-click one to four text documents and choose **Ask AI OS**. On a [Mac](docs/mac-actions.md), drop files onto the rebuilt **AI OS.app**, or choose **Ask AI OS about copied text** from its menu. The Mac and Linux workspaces are independent. These features are in the 0.7 source build.
+On the [Linux Xfce desktop](docs/desktop-actions.md), highlight a paragraph and press **Ctrl+Alt+A**. In Files, right-click one to four text documents and choose **Ask AI OS**. In the [native Mac app](macos/SHORTCUT.md), select text and press **Control–Option–A**. The [older Mac companion](docs/mac-actions.md) accepts files dropped onto its icon and copied text from its menu. The Mac and Linux workspaces are independent. These features are in the 0.7 source build.
 
 The review window suggests actions based on the file types and selection. Try **Next steps** on meeting notes, **Compare** on two drafts or **Debug** on a log. Review the instructions and create a draft. **Import & draft** saves file copies together in Data map. Normal model routing starts when you press **Send**. Nothing runs in the background to collect selections. Unopened selections expire after two minutes.
 

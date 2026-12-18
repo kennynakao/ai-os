@@ -14,7 +14,7 @@ from urllib.request import (
     HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 )
 
-from . import cli_cloud
+from . import cli_cloud, cli_image
 
 
 _OLLAMA = "http://127.0.0.1:11434/api/"
@@ -287,6 +287,13 @@ def _capabilities(entry, deadline):
         return _guess(entry)  # Not cached. Retry on a later refresh.
 
 
+def supports_vision(meta):
+    """Never infer image support from a name, family, or a successful text request."""
+    caps = meta.get("capabilities")
+    return (isinstance(caps, list) and "completion" in caps and "vision" in caps
+            and not _remote(meta))
+
+
 def inventory():
     """Read local inventory only. Cloud availability indicates configuration, not login.
 
@@ -310,7 +317,7 @@ def inventory():
     for entry in entries:
         chat, caps = _capabilities(entry, deadline)
         if chat:
-            chat_entries.append(entry)
+            chat_entries.append((entry, caps))
         else:
             size = entry.get("size")
             other.append({"name": entry["name"], "size": size if isinstance(size, int) else 0,
@@ -325,7 +332,7 @@ def inventory():
         }
     except (ProviderError, TypeError):
         loaded = {}
-    for entry in entries:
+    for entry, caps in entries:
         name = entry["name"]
         size = entry.get("size")
         model = {
@@ -333,6 +340,8 @@ def inventory():
             "size": size if isinstance(size, int) else 0,
             "loaded": name in loaded,
         }
+        if caps:
+            model["capabilities"] = list(caps)
         running = loaded.get(name, {})
         resident = running.get("size")
         if type(resident) is int and resident >= 0:
@@ -560,7 +569,7 @@ def _chunks(model, response, stream, cancel, limit=None, report=None, usage=None
 
 
 def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage=None,
-         tick=None):
+         tick=None, image=None):
     """Dispatch exactly one generation. Only visible text reaches the caller.
 
     ``tick`` is called with no arguments for each received chunk that is not
@@ -582,12 +591,23 @@ def chat(model, messages, stream, emit, cancel, *, plan=None, report=None, usage
             or not isinstance(msg.get("content"), str)
         ):
             raise ProviderError("Only user and assistant text messages are supported.")
+        if "images" in msg or "image" in msg:
+            raise ProviderError("Images must be attached separately to the current question.")
         clean.append({"role": msg["role"], "content": msg["content"]})
+    if image is not None and (not isinstance(image, cli_image.Image)
+                              or clean[-1]["role"] != "user" or not _local_name(model)):
+        raise ProviderError("Choose an installed local vision model for this image.")
     limit = None
     if model in _CLOUD:
         url, body, headers = _cloud_request(model, clean, wire)
     else:
         meta = _check_local(model)
+        if image is not None:
+            # Check /show again at dispatch. The selected tag may have changed
+            # since discovery. Only the current user message receives the image.
+            if not supports_vision(meta):
+                raise ProviderError("Ollama could not confirm vision support. No message was sent.")
+            clean[-1]["images"] = [image.encoded()]
         info = meta.get("model_info")
         if not isinstance(info, dict):
             info = {}

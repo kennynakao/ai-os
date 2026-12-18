@@ -156,9 +156,13 @@ const turn = {
   assert.equal(field('preview').hidden, false);
   assert(field('diff').textContent.includes('-old'));
   assert(field('diff').textContent.includes('\\u202e'));
-  assert(field('impact').textContent.includes('1 lines deleted'));
+  assert(field('impact').textContent.includes('1 line deleted'));
   assert(field('impact').textContent.includes('Only the beginning'));
-  assert(field('note').textContent.includes('deletes 1 lines'));
+  assert(field('note').textContent.includes('deletes 1 line'));
+  reply = {...base, turn:{...turn, id:'trash', tool:'file_trash', arguments:{path:'a.md'}, preview}};
+  await click('refresh');
+  assert.match(field('note').textContent, /Restore from Trash/);
+  assert(!field('note').textContent.includes('Undo'));
   reply = {...base, turn:{...turn, id:'3', phase:'done', outcome:'failed', answer:'Revision changed'}};
   await click('refresh');
   assert.equal(field('status').textContent, 'Failed');

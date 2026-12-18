@@ -35,6 +35,13 @@ final class Service {
     private(set) var child: Process?
     private(set) var agentFolder: URL?
     private var data: URL?
+    private(set) var stopped = false
+    var modelProcess: Process?
+
+    func modelDirectory() throws -> URL {
+        guard !example, !stopped, let data else { throw LaunchFailure("Open your Mac workspace first.") }
+        return try privateFolder(data.deletingLastPathComponent().appendingPathComponent("Local Models"))
+    }
     private var workspace: String?
     private var environment = ProcessInfo.processInfo.environment
 
@@ -258,6 +265,9 @@ final class Service {
     }
 
     func stop() async {
+        stopped = true
+        if let runner = modelProcess, runner.isRunning { runner.terminate() }
+        modelProcess = nil
         client.invalidateAndCancel()
         guard let process = child, process.isRunning else { return }
         process.terminate()
@@ -266,5 +276,18 @@ final class Service {
             while process.isRunning && ContinuousClock.now < limit { try? await Task.sleep(for: .milliseconds(100)) }
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }.value
+    }
+}
+
+extension Service {
+    static func ollamaReady(_ url: URL) async -> Bool {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config, delegate: DirectOnly(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        guard let (data, response) = try? await session.data(for: URLRequest(url: url, timeoutInterval: 1)),
+              (response as? HTTPURLResponse)?.statusCode == 200, response.url == url,
+              let info = try? JSONDecoder().decode([String:String].self, from: data) else { return false }
+        return info["version"]?.isEmpty == false
     }
 }

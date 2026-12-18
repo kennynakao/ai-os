@@ -244,7 +244,8 @@ still.addEventListener('change', animateRing);
 noRoom.addEventListener('change', animateRing);
 const art = '<button type="button" id="torus" class="torus" aria-label="Ring animation"></button>';
 function startScreen() {
-  return `<div class="hero">${art}<h1>How can I help?</h1>${!state.inventory.models.length && !(state.prefs.cloud === 'ask' && state.inventory.cloud.length) ? '<p>Add a local model or search a text file.</p>' : ''}</div>`;
+  return `<div class="hero">${art}<h1>How can I help?</h1>${!state.inventory.models.length && !(state.prefs.cloud === 'ask' && state.inventory.cloud.length) ? '<p>Add a local model or search a text file.</p>' : ''}
+    <div class="buttons home-tools">${btn('open-agent','','Try file actions','chip')}${btn('skill-add','','Install a skill','chip')}</div></div>`;
 }
 const rail = $('side');
 const historyButton = rail.querySelector('[data-act="history"]');
@@ -320,11 +321,13 @@ const defaultHarness = {
 const harnesses = () => (state.harnesses?.length ? state.harnesses : [defaultHarness]);
 let harness = 'direct';
 function currentHarness() {
-  const item = harnesses().find((h) => h.id === harness) || defaultHarness;
+  const item = harnesses().find((h) => h.id === harness) ||
+    (harness.startsWith('skill-') ? {id: harness, name: 'Missing skill', min_files: 0, removed: true} : defaultHarness);
   return model === 'search' ? defaultHarness : item;
 }
 const required = (h) => Math.max(0, h.min_files - attached.length);
 function harnessHint(h) {
+  if (h.removed) return 'This skill was removed. Choose another skill or Direct.';
   const count = model === 'search' && !attached.length ? 1 : required(h);
   return count
     ? 'Attach ' +
@@ -360,7 +363,7 @@ function harnessCards() {
     <span class="harness-icon">${icon(type)}</span>
     <span class="harness-body">
       <span class="line"><strong>${e(h.name)}</strong><small class="${required(h) || incompatible ? 'missing' : 'ready'}">${title}</small><span class="spacer"></span><span class="check">${selected ? icon('check') : ''}</span></span>
-      <span class="harness-desc">${e(h.description)}</span>
+      <span class="harness-desc">${e(h.description)}${h.imported ? ' · ' + e(h.id.slice(6,16)) : ''}</span>
       ${skillNodes(h.skills)}
     </span>
   </button>`;
@@ -372,7 +375,7 @@ function showHarnesses() {
     model === 'search'
       ? 'File search works with Direct only. Pick a chat model to use other harnesses.'
       : 'Choose how to handle your message. Each row shows the skills used in order.';
-  modal('Harnesses & skills', `<small>${e(explanation)}</small>${harnessCards()}`);
+  modal('Harnesses & skills', (typeof skillEntry === 'function' ? skillEntry() : '') + `<small>${e(explanation)}</small>${harnessCards()}`);
 }
 function pickHarness(id) {
   if (!harnesses().some((h) => h.id === id)) return;
@@ -397,7 +400,8 @@ function syncHarness() {
   $('harness-note').textContent = hint;
   $('harness-note').hidden = !hint;
   $('send').title = hint || 'Send message';
-  if (hint) $('harness-note').insertAdjacentHTML('beforeend',btn('attach','',icon('plus')+'Attach files','note-action'));
+  if (item.removed) $('harness-note').insertAdjacentHTML('beforeend',btn('harnesses','','Choose','note-action'));
+  if (hint && !item.removed) $('harness-note').insertAdjacentHTML('beforeend',btn('attach','',icon('plus')+'Attach files','note-action'));
   return !!hint;
 }
 // Last known name for each attachment, so a source deleted elsewhere stays recognizable.
@@ -464,9 +468,9 @@ function library() {
       'Choose an installed model or download one through Ollama.',
       btn('refresh', '', icon('refresh') + 'Refresh', 'border'),
     ) +
-    (offline
-      ? `<div class="notice">Ollama is offline. ${state.host.os === 'Darwin' ? 'On Apple Silicon, run <code>./scripts/local-ollama.sh setup</code> in the project folder.' : 'Start Ollama on this host at 127.0.0.1:11434.'} File search works offline.</div>`
-      : '') +
+    ((typeof localSetup === 'function' && localSetup(pending)) || (offline
+      ? `<div class="notice">Ollama is offline. ${state.host.os === 'Darwin' ? 'Open Ollama in Applications or use Set up Ollama in the Mac app.' : 'Start Ollama on this host at 127.0.0.1:11434.'} File search works offline.</div>`
+      : '')) +
     section('On this device') +
     `<div class="panel">${installed}<div class="row">${icon('search')}<div><strong>File search</strong><small>Built-in tool · Find passages in up to four text files without a language model.</small></div>${btn('use', 'search', 'Use in chat', 'border')}</div></div>` +
     (state.inventory.other?.length ? section('Unavailable for chat') +
@@ -479,6 +483,7 @@ function library() {
         `<form class="line" id="custom"><input type="text" placeholder="Model name, e.g. qwen3:0.6b" required maxlength="100" aria-label="Ollama model name"><button class="primary">Download</button></form><p class="dim">Downloads contact the model registry. ${fmt(state.host.free)} free on the workspace disk.</p>`
       : '') +
     section('Harnesses & skills') +
+    (typeof skillEntry === 'function' ? skillEntry() : '') +
     '<small>Select a workflow to use it in chat.</small>' +
     harnessCards()
   );
@@ -550,6 +555,7 @@ function render(force = false) {
     view === 'settings' ? [state.compute, state.cloud_models] : view === 'library' ? [state.compute?.fits, state.suggestions] : undefined,
     state.inventory,
     state.files.map((f) => f.id),
+    state.harnesses?.map((h) => h.id),
     state.events.length,
   ]);
   if (pageKey !== key || force) {
@@ -862,10 +868,19 @@ async function upload(list, use) {
     if (view === 'chat') updateComposer();
   }
 }
+function localVision(item) {
+  return Array.isArray(item?.capabilities) && item.capabilities.includes('completion') &&
+    item.capabilities.includes('vision');
+}
+function canAttachImage() {
+  if (cliProviders.includes(model)) return cloudAvailable(model);
+  return !['auto', 'search', 'offline'].includes(model) && !cloudProvider(model) &&
+    state.inventory.models.some(item => item.name === model && localVision(item));
+}
 async function attachImage(file) {
   if (!file || importing || locked) return;
-  if (!cliProviders.includes(model) || !cloudAvailable(model))
-    throw Error('Choose Claude Code CLI or Codex CLI for images.');
+  if (!canAttachImage())
+    throw Error('Choose a local vision model, Claude Code CLI or Codex CLI for images.');
   if (!file.size || file.size > 4 * 1024 * 1024 || !['image/png', 'image/jpeg'].includes(file.type))
     throw Error('Choose a PNG or JPEG up to 4 MiB.');
   const ticket = navigation, sources = attached, selected = model, prior = draftImage;
@@ -878,7 +893,8 @@ async function attachImage(file) {
       reader.onerror = reader.onabort = () => reject(Error('Could not read this image.'));
       reader.readAsDataURL(file);
     });
-    if (ticket !== navigation || sources !== attached || prior !== draftImage || model !== selected || view !== 'chat')
+    if (ticket !== navigation || sources !== attached || prior !== draftImage || model !== selected ||
+        view !== 'chat' || !canAttachImage())
       throw Error('Draft changed. Attach the image again.');
     draftImage = {name: file.name, data};
     saveDraft();
@@ -887,11 +903,19 @@ async function attachImage(file) {
     if (view === 'chat') compose();
   }
 }
+function imageAttachmentChoice() {
+  if (!canAttachImage()) return '';
+  const destination = cliProviders.includes(model)
+    ? 'Review the image before sending.'
+    : 'Sent to local Ollama with this message only. The image is not saved in chat.';
+  return btn('pick-image', '', icon('plus') + (draftImage ? 'Replace image' : 'Attach image'), 'border') +
+    '<p>One still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels. ' + destination + '</p>';
+}
 function choose() {
-  if (cliProviders.includes(model) && cloudAvailable(model)) {
-    return modal('Attach to this message',
-      btn('pick-image', '', icon('plus') + (draftImage ? 'Replace image' : 'Attach image'), 'border') +
-      '<p>One still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels. Review the image before sending.</p>' +
+  const native = typeof nativeAttachmentChoice === 'function' ? nativeAttachmentChoice() : '';
+  const image = imageAttachmentChoice();
+  if (image || native) {
+    return modal('Attach to this message', image + native +
       (attached.length < 4 ? btn('text-files', '', icon('file') + 'Attach text files', 'border') : ''));
   }
   chooseText();
@@ -946,6 +970,9 @@ async function action(a, id) {
   }
   if (!state) return toast('Waiting for the workspace to connect.');
   if (locked) return;
+  if (a === 'open-agent') { close(); return $('agent-open')?.click(); }
+  if (a.startsWith('skill-')) return skillAction(a, id);
+  if (a === 'read-media' || a === 'save-media') return mediaAction(a);
   if (a.startsWith('wf-')) return workflowAction(a.slice(3), id);
   if (a === 'quick') return quickSearch();
   if (a === 'quick-actions') return draftActions(id);

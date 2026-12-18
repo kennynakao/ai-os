@@ -9,12 +9,24 @@ LIMIT = 12
 WIDTH = 180
 
 
+def source_offset(text, folded, start):
+    """Map a casefolded match back to its original character position."""
+    if len(folded) == len(text):
+        return start
+    offset = 0
+    for index, char in enumerate(text):
+        offset += len(char.casefold())
+        if offset > start:
+            return index
+    return len(text)
+
+
 def _match(text, phrase, terms):
     folded = text.casefold()
     start = folded.find(phrase)
     rank = 2
     if start < 0:
-        if len(terms) == 1:
+        if len(terms) == 1 and terms[0] == phrase:
             return None
         first, last = len(folded), 0
         for term in terms:
@@ -23,15 +35,7 @@ def _match(text, phrase, terms):
                 return None
             first, last = min(first, pos), max(last, pos + len(term))
         start, rank = first, int(last - first <= WIDTH - 48)
-    # Some Unicode folds expand into several characters, e.g. ß into ss.
-    if len(folded) != len(text):
-        offset = 0
-        for index, char in enumerate(text):
-            offset += len(char.casefold())
-            if offset > start:
-                start = index
-                break
-    return rank, start
+    return rank, source_offset(text, folded, start)
 
 
 def _snippet(text, start, length):
@@ -61,6 +65,9 @@ def _candidates(rows, fields, phrase, terms):
         text = row[field]
         result = dict(kind=row["kind"], id=row["id"], job=row["job"], field=field,
                       snippet=_snippet(text, start, len(phrase)))
+        if rank < 2:
+            # The line points to the first term, not necessarily the entire query.
+            result["partial"] = True
         if field == "file":
             result["title"] = row["name"]
             result["line"] = (1 + text.count("\n", 0, start) + text.count("\r", 0, start)
@@ -79,9 +86,6 @@ def find_matches(db, query):
         return []
     phrase = query.casefold()
     terms = sorted(set(phrase.split()), key=len, reverse=True)
-    if len(terms) == 1 and terms[0] != phrase:
-        # "data data" dedupes to one term. Search for it alone.
-        phrase = terms[0]
     files = _candidates(db.execute("""
         SELECT 'file' AS kind, id, '' AS job, name, content AS file, created
         FROM files ORDER BY rowid DESC

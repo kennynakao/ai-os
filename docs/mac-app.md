@@ -6,9 +6,39 @@ The disk image is for Apple silicon with macOS 26 or later. It contains the work
 
 1. [Download this branch](https://github.com/kennynakao/ai-os/archive/refs/heads/feature/macos-app.zip), unzip it and follow [Build from source](#build-from-source) to make a local disk image. If you already have the disk image, skip to step 2.
 2. Open the image, drag **AI OS** into **Applications**, eject the disk and open the app. Keep an older companion launcher in its own folder if you have one.
-3. Grant Documents access if you want Agent files there. The first launch may take a minute. Import a text file and try **File search** immediately. For local generation, start Ollama and install a model. The native app leaves large model downloads to you.
+3. Grant Documents access if you want Agent files there. The first launch may take a minute. Import a text file and try **File search** immediately. For local chat, choose **Set up a model** and follow the two steps below.
 
 This preview has an ad-hoc signature. It lacks a Developer ID signature and Apple notarization. macOS can block a downloaded copy. Use the local build below in that case.
+
+Before replacing an older copy, quit it and back up both the **data** and **keys** folders listed below. Once you install a skill, older versions cannot read the updated workspace until you remove all skills in 0.9.4.
+
+## Install a skill
+
+Select **Install a skill** on the home screen or in **Harnesses & skills**. Paste a public GitHub repository, skill folder, a file link ending in `SKILL.md`, or a raw GitHub link. Press **Preview**. For a collection, filter the list and choose an entry. Review the complete instructions and source, then select **Install skill**. No Git or GitHub login is required. Use **Paste text instead** for private instructions. Start with a heading such as `# Plain English` to give them a name.
+
+Installing saves the reviewed copy to the encrypted workspace. **Use in chat** activates it for that draft. Check the name in the composer before sending. Choose **Direct** to stop using it, or **Manage skills → Details → Remove** to delete it. An updated upstream file requires a fresh preview. Identical contents share a single entry.
+
+Each skill is text only. The installer reads up to 64 KiB, with room for 64 installed skills. It skips scripts, companion files and tool permissions. Some skills require those extras and will be incomplete here. A repository lookup lists up to 200 matches. If a collection is too large, rate-limited or on a branch whose name includes a slash, try a direct file link or paste the text. Importing contacts GitHub only when you preview a link.
+
+The instructions travel with your question to the selected chat model. They count toward the local input budget of 3,000 or 8,000 characters. Paste a shorter version if needed. File search and Agent actions work independently of skills. Auto can suggest a cloud provider if you enabled **Ask before cloud**. Review the full outgoing message before approving. Names and source links appear in the library, so avoid sensitive headings or filenames.
+
+## Set up a local model
+
+1. In your personal Mac window, open the model library and choose **Set up Ollama**. If Ollama is already running, skip this step. Confirm opening an existing Ollama app or downloading the private engine (about 194 MB). The private install checks the pinned archive and signature. **Pause** retains a partial download for a retry.
+2. Check the suggested model size and select **Download model**. You can also choose another model in the library. Follow the progress in Activity, then choose **Return to chat**. If stopped, retry from the library.
+
+The private engine stores its models under `~/Library/Application Support/AI OS/Local Models` and stops when you quit. Use **Set up Ollama** to restart it. A separate Ollama app keeps its own model storage and lifecycle.
+
+## Ask about text, PDFs and images
+
+- Highlight text in another app and press **Control–Option–A** with AI OS running. The [shortcut guide](../macos/SHORTCUT.md) explains Accessibility permission, alternative keys, the Services menu and how to turn it off. AI OS opens a review without sending anything.
+- Select the paperclip and **Read PDF or image text**. PDFKit reads selectable text. Vision runs on pages without selectable text and on PNG, JPEG and HEIC images. Check the preview before **Save & attach text**. Import workflows may run. Only extracted text goes into the workspace. Use a single file up to 50 MiB, 100 PDF pages and 250,000 UTF-8 bytes of extracted text. This feature is available in the personal Mac window.
+- For visual questions about a photo or diagram, select an installed model labelled **Vision**, then **Attach image**. One still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels goes to local Ollama for this turn. The original image is omitted from chat history. Auto and File search do not accept image input. The separate CLI options require cloud approval.
+- Press **⌘K** for workspace search. For selected documents, use **File search**. A result marked **Partial match** may contain the terms on different lines. For example, `24 Wh` and `32 GB` do not establish a match for `24 GB`.
+
+## Try verified file actions
+
+Open **Try file actions** on the home screen. **New folder** works in an empty Agent folder. To test copying, place a disposable `notes.txt` in the folder shown, click **Copy**, and review the draft. Propose the step, check both paths, then choose **Allow copy**. A completed verification shows the byte count and SHA-256 digest. If the destination exists, the copy stops. Changes to an existing source after a prior read can also block an edit. Canceling a later step keeps earlier approved work.
 
 ## Try the example
 
@@ -55,4 +85,4 @@ python3 -B scripts/check_cli_vision.py codex-cli --send-test-card
 python3 -B scripts/check_cli_vision.py claude-cli --send-test-card
 ```
 
-Good next improvements are encrypted recovery of unsent text drafts, a visible image metadata removal option before review, and a single guided setup screen for missing local models and CLI sign-in. Pending image drafts should remain ephemeral by default.
+Good next improvements are encrypted recovery of unsent text drafts, a visible image metadata removal option before review, and a simpler sign-in check for CLI accounts. Pending image drafts should remain ephemeral by default.

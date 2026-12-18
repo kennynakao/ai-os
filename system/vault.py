@@ -24,10 +24,10 @@ MAGIC = b"AIOS-PQ\x01"
 SQLITE = b"SQLite format 3\0"
 HEADER = len(MAGIC) + 16 + 1088 + 12
 TABLES = ("files", "prefs", "chat_prefs", "jobs", "submissions", "events", "local_runs",
-          "workspace_context", "workflows", "workflow_runs", "upload_receipts")
+          "workspace_context", "workflows", "workflow_runs", "upload_receipts", "installed_skills")
 # Added after release. Left out of a snapshot while empty, so a workspace that
-# never stored an upload receipt still opens in the previous version.
-OPTIONAL = ("upload_receipts",)
+# never stored an upload receipt or a skill still opens in the previous version.
+OPTIONAL = ("upload_receipts", "installed_skills")
 
 
 class VaultError(RuntimeError):

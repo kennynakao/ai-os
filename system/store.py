@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS workspace_context(
     note TEXT NOT NULL,
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
     version INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS installed_skills(
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL, content TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY, rule TEXT);
 CREATE TABLE IF NOT EXISTS workflow_runs(
     id TEXT PRIMARY KEY, workflow_id TEXT, name TEXT, status TEXT,
@@ -473,6 +475,8 @@ class Store:
             # even when later messages have pushed its first turn out of that feed.
             # The newest turn sets both the position and display timestamp.
             # Using max(updated) would keep a pre-resume clock reading forever.
+            saved_skills = [dict(row) for row in db.execute(
+                "SELECT id,name,source,length(content) AS chars FROM installed_skills ORDER BY rowid DESC")]
             chats = [
                 dict(row, pinned=bool(row["pinned"]))
                 for row in db.execute("""
@@ -512,6 +516,7 @@ class Store:
             ]
         return dict(
             chats=chats,
+            saved_skills=saved_skills,
             files=files,
             jobs=jobs,
             events=events,

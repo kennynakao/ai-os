@@ -37,7 +37,10 @@ plutil -lint "$plist"
 # Copy source and static assets only. Never package a checkout or workspace.
 cp system/*.py "$code/system/"
 cp web/*.{css,html,js,svg,ttf,webp} web/Manrope-OFL.txt "$code/web/"
+# The signed helper runs only with an explicit, external storage directory.
+bash -n scripts/local-ollama.sh
 cp scripts/agent-mcp scripts/local-ollama.sh "$code/scripts/"
+test -s "$code/web/setup.js"
 cp companion/*.py "$code/companion/"
 cp companion/panel/*.py "$code/companion/panel/"
 cp macos/container/{Dockerfile,Dockerfile.dockerignore,*.sh,demo.py,compose.yaml} "$code/macos/container/"

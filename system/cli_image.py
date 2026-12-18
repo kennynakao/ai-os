@@ -1,4 +1,4 @@
-"""One bounded, in-memory CLI attachment. The review client decodes the pixels."""
+"""One bounded, in-memory attachment for local vision or reviewed CLI requests."""
 import base64
 import hashlib
 import struct
