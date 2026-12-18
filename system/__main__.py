@@ -12,7 +12,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import __version__, helper_setup, instance
+from . import __version__, cli_image, helper_setup, instance
 from .pqcrypto import CryptoError
 from .vault import VaultError
 from .engine import CLOSING, Engine, StaleTurn, checked
@@ -118,6 +118,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/"):
             size = int(self.headers.get("Content-Length", "0"))
             limit = MAX_WIRE_BYTES if path in ("/api/handoff", "/api/upload-many") else 1_600_000
+            if path == "/api/submit":
+                limit = cli_image.MAX_BASE64 + 65536
             if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError("Expected a small JSON request.")
             raw = self.rfile.read(size)
@@ -296,12 +298,12 @@ def _show_in_library(engine):
     return listener
 
 
-def serve(port, home):
+def serve(port, home, *, server_type=None):
     # Take the lifetime lock before Store marks unfinished jobs interrupted, so
     # a second service on another port leaves the live one's jobs intact.
     lease = instance.Lease(home, port)
     try:
-        server = WorkspaceServer(port)
+        server = (server_type or WorkspaceServer)(port)
     except BaseException:
         lease.close()
         raise

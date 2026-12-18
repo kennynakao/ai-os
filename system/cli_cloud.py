@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
 
@@ -61,6 +62,8 @@ def _env(provider, folder):
     keys = ["HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "XDG_CONFIG_HOME"]
     keys.append("CLAUDE_CONFIG_DIR" if provider == "claude-cli" else "CODEX_HOME")
     env = {k: os.environ[k] for k in keys if k in os.environ}
+    env["PATH"] = os.pathsep.join(p for p in env.get("PATH", os.defpath).split(os.pathsep)
+                                   if os.path.isabs(p)) or os.defpath
     env.update(TMPDIR=folder, NO_COLOR="1", DO_NOT_TRACK="1", DISABLE_TELEMETRY="1",
                DISABLE_ERROR_REPORTING="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                CLAUDE_CODE_ENABLE_TELEMETRY="0", CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY="1",
@@ -156,6 +159,30 @@ def _account(provider, binary, folder, env, cancel):
     raise CliError("Sign in with your subscription on the AI OS host using " + login + ".")
 
 
+_checking = threading.BoundedSemaphore(2)
+
+
+def check_account(provider, cancel):
+    """Explicit status check. Never pass a prompt or return account details."""
+    if not isinstance(provider, str) or provider not in COMMANDS:
+        raise ValueError("Choose a supported CLI.")
+    if not _checking.acquire(blocking=False):
+        raise ValueError("A sign-in check is already running. Try again shortly.")
+    try:
+        binary = executable(provider)
+        if not binary:
+            raise ValueError("CLI unavailable. Check its path on the AI OS host.")
+        with tempfile.TemporaryDirectory(prefix="aios-status-") as folder:
+            _account(provider, binary, folder, _env(provider, folder), cancel)
+        return {"signed_in": True}
+    except CliError as error:
+        raise ValueError(str(error)) from None
+    except (OSError, RecursionError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError):
+        raise ValueError("Could not check the CLI. Verify its installation.") from None
+    finally:
+        _checking.release()
+
+
 def _arguments(provider, model):
     model_args = [] if model == DEFAULT_MODEL else ["--model", model]
     if provider == "claude-cli":
@@ -174,10 +201,25 @@ def _arguments(provider, model):
     return [*args, *model_args, "-"]
 
 
+def _check_claude_error(result):
+    # Do not relay provider output into a saved chat. It can contain private data.
+    if (isinstance(result, dict) and result.get("type") == "result" and result.get("is_error")
+            and isinstance(result.get("result"), str)
+            and re.search(r"you.ve hit your (?:weekly|session|usage|monthly) limit", result["result"], re.I)):
+        raise CliError("Claude usage limit reached. Check the reset time in Claude Code before retrying.")
+
+    if (isinstance(result, dict) and result.get("type") == "result" and result.get("is_error")
+            and isinstance(result.get("result"), str)
+            and re.search(r"does not support this model.{0,120}?version [0-9.]+ or newer is required",
+                          result["result"], re.I | re.S)):
+        raise CliError("Update Claude Code on the AI OS host. This version cannot run the selected model.")
+
+
 def _answer(provider, raw):
     text = None
     if provider == "claude-cli":
         result = json.loads(raw)
+        _check_claude_error(result)
         if (isinstance(result, dict) and result.get("type") == "result"
                 and result.get("subtype") == "success" and not result.get("is_error")
                 and result.get("stop_reason") in (None, "end_turn", "stop_sequence", "refusal")):
@@ -207,7 +249,43 @@ def _answer(provider, raw):
     return text
 
 
-def generate(provider, message, cancel, model, *, reviewed=None):
+def _request(provider, model, message, image, folder):
+    args = _arguments(provider, model)
+    if not image:
+        return args, message.encode("utf-8")
+    if provider == "codex-cli":
+        # Never use a client filename. Keep the final '-' for the prompt on stdin.
+        suffix = ".png" if image.mime == "image/png" else ".jpg"
+        with tempfile.NamedTemporaryFile(dir=folder, suffix=suffix, delete=False) as target:
+            target.write(image.data)
+        args[-1:-1] = ["--image", target.name]
+        return args, message.encode("utf-8")
+    args[args.index("--output-format") + 1] = "stream-json"
+    args.extend(["--input-format", "stream-json", "--verbose"])
+    content = [
+        dict(type="image", source=dict(type="base64", media_type=image.mime, data=image.encoded())),
+        dict(type="text", text=message),
+    ]
+    envelope = dict(type="user", message=dict(role="user", content=content))
+    return args, (json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _claude_result(raw):
+    result = None
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if result is not None or not isinstance(event, dict) or event.get("type") == "error":
+            raise CliError("Claude returned an unexpected event.")
+        if event.get("type") == "result":
+            result = line
+    if not result:
+        raise CliError("Claude did not return a complete response.")
+    return result
+
+
+def generate(provider, message, cancel, model, *, reviewed=None, image=None):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model) and model != DEFAULT_MODEL:
         raise CliError("Check the CLI model name on the AI OS host.")
     try:
@@ -220,10 +298,17 @@ def generate(provider, message, cancel, model, *, reviewed=None):
             _account(provider, binary, folder, env, cancel)
             if identity(provider) != installed:
                 raise CliError("CLI changed during sign-in. Submit a new request to review.")
-            code, raw, _ = _run([binary, *_arguments(provider, model)], folder, env,
-                                cancel, message.encode("utf-8"))
+            args, data = _request(provider, model, message, image, folder)
+            code, raw, _ = _run([binary, *args], folder, env, cancel, data)
             if code:
+                if provider == "claude-cli":
+                    try:
+                        _check_claude_error(json.loads(_claude_result(raw) if image else raw))
+                    except (ValueError, RecursionError):
+                        pass
                 raise CliError("CLI request failed. Check the CLI version, sign-in, model and account limits.")
+            if image and provider == "claude-cli":
+                raw = _claude_result(raw)
             return _answer(provider, raw)
     except InterruptedError:
         raise

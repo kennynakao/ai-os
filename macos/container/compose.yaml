@@ -1,0 +1,29 @@
+services:
+  workspace:
+    build:
+      context: ../..
+      dockerfile: macos/container/Dockerfile
+    labels:
+      local.ai-os.example: "1"
+      local.ai-os.sources: "${AIOS_DEMO_VERSION:-manual}"
+    ports:
+      - "127.0.0.1::8765"
+    volumes:
+      - workspace:/state
+      - keys:/secrets
+      - files:/agent
+    init: true
+    restart: "no"
+    stop_grace_period: 25s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=128m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 192
+    mem_limit: 1g
+volumes:
+  workspace: {}
+  keys: {}
+  files: {}

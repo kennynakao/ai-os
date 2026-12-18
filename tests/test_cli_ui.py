@@ -22,6 +22,9 @@ class CloudCliClientTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("passed", result.stdout)
 
+    def test_image_draft_and_decoded_review(self):
+        self.check("images")
+
     def test_cli_and_api_choices_are_distinct_and_require_ask(self):
         self.check("choices")
 
@@ -43,6 +46,69 @@ const config = (cloud=providers, prefs='ask', reviews=[]) => base({
   cloud_models: Object.fromEntries(providers.map(id => [id, '<' + id + '>'])),
 });
 const cases = {
+  async images() {
+    const model = 'codex-cli', reviews = [{id:R, chat:A, model, title:'Q'}];
+    await syncNow(config(providers, 'ask', reviews), []);
+    await run("action('use', 'codex-cli')");
+    ctx.FileReader = class {
+      readAsDataURL(file) { this.result = 'data:image/png;base64,' + file.bytes; this.onload(); }
+    };
+    await run("attachImage({type:'image/png',size:2,name:'<test>.png',bytes:'YWI='})");
+    assert.match(elements.attached.innerHTML, /&lt;test&gt;.png/);
+    type('describe');
+    await run("action('use', 'auto')");
+    assert.ok(elements.send.disabled);
+    await run("action('use', 'codex-cli')");
+    const sending = submit();
+    await flush();
+    const op = take('submit');
+    assert.equal(op.body.image, 'YWI=');
+    assert.ok(!JSON.stringify(op.body).includes('<test>'));
+    reply(op, {error:'test'}, 400);
+    await sending;
+    assert.ok(run("matchesOperation({...currentDraft(),prompt:'describe',image:'YWI='}, currentDraft())"));
+    assert.ok(!run("matchesOperation({...currentDraft(),prompt:'describe',image:'eA=='}, currentDraft())"));
+    let complete;
+    ctx.FileReader = class {
+      readAsDataURL() { complete = () => { this.result = 'data:image/png;base64,eA=='; this.onload(); }; }
+    };
+    const late = run("attachImage({type:'image/png',size:1,name:'late.png'})");
+    await run("action('detach-image','')");
+    complete();
+    await assert.rejects(late, /Draft changed/);
+    assert.equal(run('draftImage'), null);
+
+    const canvas = $el('review-image');
+    let drawn = false, finish;
+    canvas.isConnected = true;
+    canvas.getContext = () => ({drawImage() {drawn = true;}});
+    ctx.Blob = Blob;
+    ctx.atob = atob;
+    ctx.createImageBitmap = async blob => {
+      assert.equal(await blob.text(), 'ab');
+      return new Promise((resolve, reject) => { finish = ok => ok ?
+        resolve({width:2, height:1, close() {}}) : reject(Error()); });
+    };
+    for (const scenario of ['failed','stale','ok']) {
+      const opening = run(`review('${R}')`);
+      await flush();
+      const request = take('review');
+      assert.equal(request.body.images, true);
+      reply(request, {id:R, model, message:'describe', digest:'a'.repeat(64), image:'YWI=', mime:'image/png'});
+      await flush();
+      assert.equal(run('consent'), null);
+      assert.match(elements.inside.innerHTML, /data-act="approve"[^>]*disabled/);
+      if (scenario === 'stale') run('close()');
+      finish(scenario !== 'failed');
+      await opening;
+      assert.equal(!!run('consent'), scenario === 'ok');
+      assert.equal(drawn, scenario === 'ok');
+    }
+    assert.equal(canvas.width, 2);
+    run('close()');
+    assert.equal(canvas.width, 0);
+    assert.equal(canvas.height, 0);
+  },
   async choices() {
     await syncNow(config(['codex-cli', 'openai']), []);
     const html = run('settings()');

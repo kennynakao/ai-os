@@ -1,0 +1,60 @@
+# Offline stress results on macOS
+
+Measured on 18 December 2026 with macOS 26.5.1 arm64 and Apple Python 3.9.6.
+All checks passed. Timings are single runs on a shared host. Run from the repository root.
+
+## Concurrent HTTP requests
+
+Run `python3 -B scripts/stress_workspace.py --seed 154 --clients 8 --rounds 5`
+with each combination below. The seed controls inputs and delays. Scheduling can change
+the number of approvals needing a fresh preview, so request counts can vary.
+
+| Seed | Clients | Rounds | Requests | Expected HTTP 400s | Request p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 154 | 8 | 5 | 583 | 344 | 6.54 ms |
+| 747 | 16 | 10 | 2,161 | 1,440 | 51.19 ms |
+| 20261218 | 24 | 10 | 3,046 | 2,088 | 97.62 ms |
+
+Across 5,790 requests, the harness verified single-use approvals, handoffs,
+concurrent edits, replay receipts and stale requests after deletion. It reopened
+the encrypted workspace 25 times and observed exactly 25 approved mock provider
+calls. It checked that a private note marker stayed out of the sampled transcript,
+mock requests and stored snapshot bytes.
+
+## CLI transport
+
+Run `python3 -B tests/stress_cli_pipes.py`. Eight workers ran 24 isolated
+Python subprocesses per case. The transport wrote up to 2 MiB to stdin.
+
+| Case | Expected result | p95 | Maximum |
+| --- | --- | ---: | ---: |
+| Both output pipes fill before stdin is read | Exact stdout, stderr and input digest | 564.19 ms | 579.45 ms |
+| Early stdin close | Incomplete message rejected | 450.93 ms | 474.14 ms |
+| Combined output exceeds 4 MiB by one byte | Output rejected | 362.21 ms | 373.71 ms |
+| Cancel while child ignores stdin | InterruptedError | 112.83 ms | 131.40 ms |
+
+Cancellation measures from setting the stop event until the call returns.
+Other rows include process startup and result checks. The harness enables stderr
+capture to exercise the combined limit. Normal generation discards stderr.
+
+A separate boundary check used the synthetic programs from `tests/test_cli_cloud.py`.
+A 4 MiB PNG fixture and 6,000-character ASCII prompt passed HTTP submission, preview,
+approval and byte-for-byte image checks through Claude stdin (2.49 s) and Codex
+temporary file delivery (2.58 s). Both routes rejected a 4 MiB plus one byte fixture.
+
+## Workflow queue and recovery
+
+Run `python3 -B tests/stress_workflow_queue.py`. A gate paused the consumer while
+24 callers raced to submit three save rules each. With 64 slots, 21 submissions
+entered in 117 ms. Three were refused in full. Draining took 1.446 s. Reopening
+the workspace recovered all 63 expected filename and content pairs, including
+multiplicities, with no extra files. The marker was absent from the sealed snapshot.
+
+## Review scope
+
+Reviewed the selector loop, cancellation cleanup, image review digest, inbox
+admission lock and transactional dispatch. These checks exercise loopback HTTP
+with a test backlog of 48, temporary keys, a clean engine reopen and synthetic
+children. They do not measure provider latency, production connection limits,
+abrupt power loss, orphaned descendants or sustained memory use. Checking for a
+plaintext marker only tests that sample. No cryptographic assessment was performed.

@@ -1,8 +1,18 @@
-# AI OS
+# AI OS for Mac
+
+<img src="macos/art/AIOS.png" width="112" alt="A luminous blue folded ring" align="right">
+
+**[Download the Mac project](https://github.com/kennynakao/ai-os/archive/refs/heads/feature/macos-app.zip)** · [Setup and troubleshooting](docs/mac-app.md) · [Stress tests](docs/stress-macos.md)
+
+Unzip the project and open **macos/Build AI OS.command** with the [build prerequisites](docs/mac-app.md#build-from-source) installed. Drag **AI OS** into **Applications** from the disk image it creates. The bundled build targets macOS 26 or later. It runs in a native window with its own Python and OpenSSL. The build is locally signed and has no Apple notarization. If macOS blocks it, [build from source](docs/mac-app.md#build-from-source).
+
+Try **File → Open Example Container** (⌘2) with Docker Desktop, then press **⌘K** and search for **Aster**. Return to your own workspace with **⌘1**. Docker is optional for the main app.
+
+## Other editions
 
 AI OS is a Linux desktop preview with local AI chat, an installed-model picker, five built-in harnesses and activity history. The Mac virtual machine runs Alpine Linux with Xfce. The flashable Raspberry Pi build uses Raspberry Pi OS Desktop. Both include Chromium and the same Python workspace.
 
-**[Mac preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
+**[Older Mac VM preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
 ## Upgrading to 0.9.3
 
@@ -22,7 +32,7 @@ The [Agent guide](docs/agent.md) covers setup, permissions and all 25 tools. Ext
 
 ## Local helper on first launch
 
-Normal starts check for Qwen3 0.6B in local Ollama and fetch it once if missing (about 523 MB). The Mac hosts the model when running the desktop VM. A fresh Apple silicon checkout can also install the pinned Ollama runtime with 2 GiB free. Setup continues to the workspace if the runtime takes over 55 seconds. For a manual retry use `./scripts/local-ollama.sh setup`. Other hosts need a local Ollama service. Set `AIOS_HELPER_AUTO=0` before launch to skip unattended installation. See [helper setup](docs/helper-setup.md) and [platform support](docs/platforms.md).
+The native app and its Docker example skip automatic model downloads. The original launchers check for Qwen3 0.6B in local Ollama and fetch it once if missing (about 523 MB). The Mac hosts the model when running the desktop VM. A fresh Apple silicon checkout can also install the pinned Ollama runtime with 2 GiB free. Setup continues to the workspace if the runtime takes over 55 seconds. For a manual retry use `./scripts/local-ollama.sh setup`. Other hosts need a local Ollama service. Set `AIOS_HELPER_AUTO=0` before launch to skip unattended installation. See [helper setup](docs/helper-setup.md) and [platform support](docs/platforms.md).
 
 ## Saved context
 
@@ -121,11 +131,13 @@ The forwarded workspace opens on [port 8766](http://127.0.0.1:8766/). The Pi vir
 
 ### Cloud chat without API keys
 
-1. Sign in to a recent Claude Code or Codex CLI as the user who runs AI OS. Use `claude auth login` with Claude or `codex login` with ChatGPT. For a Mac sign-in, run **Start.command** directly on the Mac. A Linux VM or Pi needs its own install and sign-in. A connected phone uses the workspace host's account.
-2. Open **Settings → Cloud access → Ask before cloud** and save. **Detected** means the command is installed. AI OS checks the account only after approval.
-3. Choose **Claude Code CLI** or **Codex CLI** in the chat model picker. Press **Send**, check the message and any attached text, then choose **Send once** or **Decline**. Each new request needs its own approval.
+1. Sign in to a recent Claude Code or Codex CLI as the user who runs AI OS. Use `claude auth login` with Claude or `codex login` with ChatGPT. For a Mac sign-in, use **AI OS.app** or run **Start.command** directly on the Mac. A Linux VM or Pi needs its own install and sign-in. A connected phone uses the workspace host's account.
+2. Open **Settings → Cloud access → Ask before cloud** and save. **Detected** means the command is installed. Use **Check sign-in** for an account check without submitting a prompt. Approval triggers a fresh account check. A signed-in account can still have a usage limit or lack access to the selected model.
+3. Choose **Claude Code CLI** or **Codex CLI** in the chat model picker. Use **Attach → Attach image** for one still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels. Press **Send**, review the message and attachments, then choose **Send once** or **Decline**. Each new request needs its own approval.
 
-AI OS passes only the reviewed message through standard input from a fresh temporary directory. It excludes previous turns and saved Context. The CLI can add its own system instructions and account information. Usage is subject to your account's terms and limits. Replies appear when complete. A failed CLI request does not retry through an API. Local Agent and workflow model calls stay local.
+The original image can include metadata such as GPS coordinates. Strip sensitive metadata before attaching it. AI OS checks the image structure and dimensions, then displays the decoded preview before enabling approval. The message goes through standard input. Claude receives image bytes in a structured message. Codex reads a private temporary file removed when the request finishes. AI OS saves the prompt, answer and an attachment event in history. The image itself stays out of chat history. Images require an explicitly selected CLI. Text imports, local agents, workflows, automatic routing and API chat retain their existing behavior.
+
+AI OS launches the CLI from a fresh temporary directory. It excludes previous turns and saved Context. The CLI can add its own system instructions and account information. Usage is subject to your account's terms and limits. Replies appear when complete. A failed CLI request does not retry through an API. Local Agent and workflow model calls stay local.
 
 AI OS looks for `claude` and `codex` on the service's PATH and in common local install directories. Set **AIOS_CLAUDE_CLI** or **AIOS_CODEX_CLI** to an absolute executable path if needed. By default the CLI chooses its model. To pin a model, set **AIOS_CLAUDE_CLI_MODEL** or **AIOS_CODEX_CLI_MODEL** in the service environment. Restart AI OS after changes.
 

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from . import cli_cloud, compute, harnesses, helper_setup, providers
+from . import cli_cloud, cli_image, compute, harnesses, helper_setup, providers
 from .router import CLOUD, LOCAL_LIMIT, decide, excerpts
 from .store import Store, uid
 from .workflows import Workflows
@@ -37,9 +37,12 @@ def prefs_revision(prefs):
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
-def consent_digest(token, job, model, provider_model, message):
+def consent_digest(token, job, model, provider_model, message, image=None):
     """Bind one review opening to the exact message, provider and provider model."""
-    text = json.dumps([token, job, model, provider_model, message], separators=(",", ":"))
+    fields = [token, job, model, provider_model, message]
+    if image:
+        fields.append(image.fingerprint())
+    text = json.dumps(fields, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -239,7 +242,7 @@ class Engine:
             if run is not None
         ]
 
-    def review(self, job):
+    def review(self, job, *, images=True):
         """Return the exact pending cloud message once its reviewer opens it.
 
         Each opening issues a fresh consent token, which replaces any earlier one,
@@ -252,6 +255,9 @@ class Engine:
                 raise ValueError("Request no longer pending.")
             if self.store.prefs()["cloud"] != "ask":
                 raise ValueError("Cloud access is off. No request sent.")
+            image = run.get("image")
+            if image and not images:
+                raise ValueError("Refresh AI OS to review the attached image.")
             provider_model = providers.cloud_model(run["model"])
             if run["model"] in cli_cloud.COMMANDS:
                 run["reviewed_cli"] = cli_cloud.identity(run["model"])
@@ -259,7 +265,7 @@ class Engine:
                     run.pop("consent", None)
                     raise ValueError("CLI unavailable. Check its path on the AI OS host.")
             token = uid()
-            digest = consent_digest(token, job, run["model"], provider_model, run["payload"])
+            digest = consent_digest(token, job, run["model"], provider_model, run["payload"], image)
             run["consent"] = (token, digest)
             return dict(
                 id=job,
@@ -268,6 +274,7 @@ class Engine:
                 provider_model=provider_model,
                 message=run["payload"],
                 digest=digest,
+                **({"image": image.encoded(), "mime": image.mime} if image else {}),
             )
 
     def messages(self, chat):
@@ -297,6 +304,11 @@ class Engine:
         ids = list(dict.fromkeys(checked(v) for v in ids))
         harness = harnesses.validate(body.get("harness", "direct"), len(ids))
         key = harness["id"]
+        image = None
+        if "image" in body:
+            if body.get("model") not in tuple(cli_cloud.COMMANDS):
+                raise ValueError("Choose Claude Code CLI or Codex CLI for images.")
+            image = cli_image.parse(body["image"])
         # Bind retries to the client intent, including file order and the *original*
         # blank chat ID. The chosen model and a new chat ID are server decisions.
         expected = None
@@ -310,6 +322,8 @@ class Engine:
             request = [body.get("chat") or "", prompt, body.get("model", "auto"), key, ids]
             if expected is not None:
                 request.append(expected)
+            if image:
+                request.append(image.fingerprint())
             digest = hashlib.sha256(json.dumps(request, separators=(",", ":")).encode()).hexdigest()
             receipt = (identity, digest)
         inventory = self.inventory()
@@ -358,6 +372,7 @@ class Engine:
                 direct_input=direct_input,
                 plan=plan,
                 prompt=prompt,
+                image=image,
                 files=files,
                 partial="",
                 progress=None,
@@ -366,6 +381,8 @@ class Engine:
                 stream=prefs["stream"],
             )
             events = [("route", route.reason)]
+            if image:
+                events.append(("image", "Attached one " + image.mime + " for review. Image is not saved in chat."))
             if plan:
                 events.append(("compute", compute.summary(plan)))
             for f in files:
@@ -640,7 +657,8 @@ class Engine:
                     # workflow and Ollama transports cannot invoke a CLI.
                     try:
                         answer = cli_cloud.generate(model, messages[0]["content"], stop,
-                                                    work["approved_model"], reviewed=work["reviewed_cli"])
+                                                    work["approved_model"], reviewed=work["reviewed_cli"],
+                                                    image=work.get("image"))
                     except cli_cloud.CliError as error:
                         raise providers.ProviderError(str(error)) from None
                 else:
@@ -748,7 +766,7 @@ class Engine:
                 not run.get("reviewed_cli") or run["reviewed_cli"] != cli_cloud.identity(run["model"])):
             return False
         provider_model = providers.cloud_model(run["model"])
-        current = consent_digest(token, job, run["model"], provider_model, run["payload"])
+        current = consent_digest(token, job, run["model"], provider_model, run["payload"], run.get("image"))
         if hmac.compare_digest(digest, issued) and hmac.compare_digest(current, issued):
             run["approved_model"] = provider_model
             return True
@@ -911,6 +929,12 @@ class Engine:
                     cloud_changed=prefs["cloud"] != current["cloud"])
 
     def change(self, action, body):
+        if action == "cli-status":
+            if self.closing.is_set():
+                raise ValueError(CLOSING)
+            if self.store.prefs()["cloud"] != "ask":
+                raise ValueError("Choose Ask before cloud to check sign-in.")
+            return cli_cloud.check_account(body.get("provider"), self.closing)
         if action.startswith("memory/"):
             return self.memory.change(action[7:], body)
         if action.startswith("workflow/"):
@@ -956,7 +980,7 @@ class Engine:
         if action == "stop":
             return self.control(body.get("id"), action)
         if action == "review":
-            return self.review(body.get("id"))
+            return self.review(body.get("id"), images=body.get("images") is True)
         if action == "refresh":
             return self.inventory(True)
         if action == "settings":

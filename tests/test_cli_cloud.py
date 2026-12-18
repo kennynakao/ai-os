@@ -1,5 +1,8 @@
 """Real subprocess pipes and synthetic CLI programs. No model or account required."""
 
+import base64
+from contextlib import closing
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -10,7 +13,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from system import cli_cloud as cli, providers
+from system import cli_cloud as cli, cli_image, providers
+from system.__main__ import WorkspaceServer
 from system.engine import Engine
 from system.router import decide
 
@@ -26,7 +30,15 @@ assert "ANTHROPIC_API_KEY" not in os.environ and "OPENAI_API_KEY" not in os.envi
 assert "CODEX_API_KEY" not in os.environ and "ANTHROPIC_AUTH_TOKEN" not in os.environ
 assert "AIOS_KEY_DIR" not in os.environ and "PRIVATE_TEST_DATA" not in os.environ
 assert os.environ["DISABLE_TELEMETRY"] == "1"
-assert not list(Path.cwd().iterdir())
+captured = None
+if "--image" in args:
+    import base64
+    target = Path(args[args.index("--image")+1])
+    assert target.parent.resolve() == Path.cwd().resolve()
+    assert target.stat().st_mode & 0o077 == 0
+    captured = base64.b64encode(target.read_bytes()).decode()
+else:
+    assert not list(Path.cwd().iterdir())
 if "status" in args:
     if provider == "claude":
         assert args == ["--safe-mode","auth","status","--json"]
@@ -40,7 +52,13 @@ if mode == "stall":
     time.sleep(20)
 body = sys.stdin.buffer.read().decode()
 with (base / "calls").open("a") as target:
-    print(json.dumps(dict(args=args, text=body, directory=os.getcwd())), file=target)
+    print(json.dumps(dict(args=args, text=body, directory=os.getcwd(), captured=captured)), file=target)
+if mode == "old":
+    print(json.dumps(dict(type="result", is_error=True, result=body +
+                          " does not support this model; version 2.1.300 or newer is required")))
+    sys.exit(1)
+if "--input-format" in args:
+    print(json.dumps(dict(type="system", subtype="init")))
 if mode == "error":
     print("do-not-display",file=sys.stderr)
     print("do-not-display")
@@ -180,6 +198,83 @@ class CliCloudTests(unittest.TestCase):
         engine._start = lambda job: engine._run(job, engine.active[job])
         engine.change("settings", {"cloud": "ask"})
         return engine
+
+    def test_image_http_consent_and_delivery(self):
+        server = WorkspaceServer(0)
+        self.addCleanup(server.server_close)
+        engine = server.engine = self.engine()
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(server.shutdown)
+
+        def post(action, data, status=200):
+            with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=10)) as client:
+                client.request("POST", "/api/" + action, json.dumps(data),
+                               {"Content-Type": "application/json", "X-AIOS": "workspace"})
+                response = client.getresponse()
+                raw = response.read()
+                self.assertEqual(response.status, status, raw[:200])
+                return json.loads(raw)
+
+        jpg = Path(__file__).resolve().parents[1] / "desktop/overlay/usr/share/ai-os/backgrounds/sundown.jpg"
+        jpeg = base64.b64encode(jpg.read_bytes()).decode()
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        for i, (provider, data, mime) in enumerate([("claude-cli", jpeg, "image/jpeg"),
+                                                    ("codex-cli", png, "image/png")]):
+            body = dict(prompt="Describe Δ --help", model=provider, image=data, request_id=str(i)*32)
+            ref = post("submit", body)
+            self.assertEqual(ref, post("submit", body))
+            post("submit", dict(body, image=png if i == 0 else jpeg), 400)
+            post("review", ref, 400)  # Older clients cannot display the attachment.
+            preview = post("review", dict(ref, images=True))
+            self.assertEqual((preview["image"], preview["mime"]), (data, mime))
+            self.assertNotIn(data, json.dumps(engine.sync({})))
+            run = engine.active[ref["id"]]
+            original = run["image"]
+            run["image"] = cli_image.parse(png if i == 0 else jpeg)
+            post("approve", dict(ref, digest=preview["digest"]), 400)
+            run["image"] = original
+            preview = post("review", dict(ref, images=True))
+            self.assertEqual(len(self.calls.read_text().splitlines()) if self.calls.exists() else 0, i)
+            post("approve", dict(ref, digest=preview["digest"]))
+            post("approve", dict(ref, digest=preview["digest"]), 400)
+            messages = engine.messages(ref["chat"])
+            self.assertEqual(messages[0]["answer"], "Reply 🌿", messages[0]["reason"])
+            self.assertNotIn(data, json.dumps(messages))
+            call = json.loads(self.calls.read_text().splitlines()[-1])
+            args = call["args"]
+            self.assertNotIn(data, repr(args))
+            self.assertFalse(Path(call["directory"]).exists())
+            if i == 0:
+                for option in ("--input-format", "--output-format"):
+                    self.assertEqual(args[args.index(option)+1], "stream-json")
+                self.assertIn("--verbose", args)
+                self.assertEqual(json.loads(call["text"]), dict(type="user", message=dict(role="user", content=[
+                    dict(type="image", source=dict(type="base64", media_type=mime, data=data)),
+                    dict(type="text", text=body["prompt"])])))
+            else:
+                self.assertEqual(args[-1], "-")
+                self.assertEqual(call["text"], body["prompt"])
+                self.assertEqual(call["captured"], data)
+
+    def test_reject_invalid_images_and_wrong_routes(self):
+        engine = self.engine()
+        for value in [None, [], 1, "bad input", "a"* (cli_image.MAX_BASE64+1),
+                      "iVBORw0KGgo=", "/9j/2Q==", "PGh0bWw+", "AA==\n"]:
+            with self.assertRaisesRegex(ValueError, "PNG"):
+                engine.submit(dict(prompt="x", model="claude-cli", image=value))
+        for model in ("auto", "search", "openai", "anthropic", "local"):
+            with self.assertRaisesRegex(ValueError, "CLI"):
+                engine.submit(dict(prompt="x", model=model, image="anything"))
+        self.assertFalse(engine.active)
+        self.assertFalse(self.calls.exists())
+
+    def test_claude_version_error_is_safe(self):
+        self.mode.write_text("old")
+        with self.assertRaisesRegex(cli.CliError, "^Update Claude Code") as caught:
+            cli.generate("claude-cli", "private", self.stop, cli.DEFAULT_MODEL)
+        self.assertNotIn("private", str(caught.exception))
 
     def test_only_exact_preview_sent_once_and_no_api_fallback(self):
         engine = self.engine()

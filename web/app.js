@@ -83,6 +83,7 @@ let state,
   view = 'chat',
   chat = '',
   attached = [],
+  draftImage = null,
   model = 'auto',
   turns = [],
   timer,
@@ -168,7 +169,15 @@ function modal(title, html) {
     html;
   if (!$('modal').open) $('modal').showModal();
 }
+function clearReviewImage() {
+  const image = $('review-image');
+  if (image) {
+    image.width = image.height = 0;
+    image.remove?.();
+  }
+}
 function close() {
+  clearReviewImage();
   watch = '';
   consent = null;
   reviewTicket = 0;
@@ -176,6 +185,7 @@ function close() {
 }
 $('modal').addEventListener('close', () => {
   if ($('modal').open) return;
+  clearReviewImage();
   watch = '';
   consent = null;
   reviewTicket = 0;
@@ -416,7 +426,8 @@ function compose() {
       return btn('detach', id, icon('file') + '<span class="cut">' + e(name) + '</span> · Unavailable' + icon('x'),
         'chip missing', 'Remove unavailable file ' + name);
     })
-    .join('');
+    .join('') + (draftImage ? btn('detach-image', '', icon('file') +
+      '<span class="cut">' + e(draftImage.name) + '</span> · Image' + icon('x'), 'chip', 'Remove image') : '');
   updateComposer();
 }
 const monitorButton = () => btn('monitor', '', icon('gauge') + 'Device Monitor', 'border');
@@ -478,8 +489,10 @@ function providerRow(id) {
   const status = cli ? (found ? 'Detected' : 'Not found') : (found ? 'Key configured' : 'No key');
   const hint = cli ? (id === 'claude-cli' ? 'claude auth login' : 'codex login') : id.toUpperCase() + '_API_KEY';
   const name = state.cloud_models[id];
+  const check = cli && found && state.prefs.cloud === 'ask'
+    ? btn('cli-status', id, 'Check sign-in', 'border', 'Check ' + display(id) + ' sign-in') : '';
   return `<div class="row">${icon(cli ? 'code' : 'cloud')}<div class="wrap"><strong>${display(id)}</strong>
-    <small>${name ? e(name) + ' · ' : ''}<code>${hint}</code></small></div><span class="tag">${status}</span></div>`;
+    <small>${name ? e(name) + ' · ' : ''}<code>${hint}</code></small></div><span class="tag">${status}</span>${check}</div>`;
 }
 function settings() {
   const { cloud, stream } = state.prefs;
@@ -491,7 +504,7 @@ function settings() {
     section('Cloud via CLI') +
     '<p>Sign in to a CLI on the computer running AI OS. Choose Ask before cloud, then select the CLI in chat. Usage may count toward your account limits.</p>' +
     `<div class="panel">${cliProviders.map(providerRow).join('')}</div>` +
-    '<p class="dim wrap">AI OS detects installed commands automatically. Detection does not verify sign-in. To specify a path, set <code>AIOS_CLAUDE_CLI</code> or <code>AIOS_CODEX_CLI</code> and restart AI OS.</p>' +
+    '<p class="dim wrap">AI OS detects installed commands automatically. Check sign-in runs the account status command without sending a chat or image. To specify a path, set <code>AIOS_CLAUDE_CLI</code> or <code>AIOS_CODEX_CLI</code> and restart AI OS.</p>' +
     section('Cloud via API') +
     `<div class="panel">${apiProviders.map(providerRow).join('')}</div>` +
     '<p class="dim">API calls use separate billing. Set keys on the computer running AI OS before launch.</p>' +
@@ -683,7 +696,7 @@ async function review(id) {
   const ticket = reviewTicket = Math.random() + 1;
   let preview, problem = '';
   try {
-    preview = await api('review', { id });
+    preview = await api('review', cliProviders.includes(pending.model) ? { id, images: true } : { id });
   } catch (err) {
     problem = err.message || 'Could not load this request.';
   }
@@ -701,11 +714,38 @@ async function review(id) {
   const terms = cliProviders.includes(current.model)
     ? 'Uses the CLI sign-in on the computer running AI OS. This may count toward account limits. The reply appears when complete.'
     : 'Uses separate API billing.';
+  const hasImage = 'image' in preview || 'mime' in preview;
   reviewDialog(id, current,
     `<p class="wrap">${e(preview.provider_model)} · ${terms} Previous messages are excluded.</p>` +
-    `<div class="label">Full outgoing message</div><pre id="review-message">${e(preview.message)}</pre>`, true);
-  // modal() clears consent; bind the one-use approval to this exact preview.
+    `<div class="label">Full outgoing message</div><pre id="review-message">${e(preview.message)}</pre>` +
+    (hasImage ? '<p>Original image, including embedded metadata. AI OS does not save it in chat.</p>' +
+      '<canvas id="review-image" role="img" aria-label="Outgoing image" style="max-width:100%;height:auto"></canvas>' : ''), !hasImage);
   reviewTicket = ticket;
+  if (hasImage) {
+    // Decode the server copy, even on a different client. Keep Send disabled until drawn.
+    const canvas = $('review-image');
+    const currentReview = () => ticket === reviewTicket && $('modal').open && canvas?.isConnected &&
+      pendingReview(id)?.model === preview.model;
+    try {
+      if (!cliProviders.includes(current.model) || !['image/png', 'image/jpeg'].includes(preview.mime) ||
+          typeof preview.image !== 'string') throw Error();
+      const bytes = Uint8Array.from(atob(preview.image), c => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], {type: preview.mime}));
+      try {
+        if (!currentReview()) return;
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+      } finally {
+        bitmap.close();
+      }
+      $('inside').querySelector('[data-act="approve"]').disabled = false;
+    } catch {
+      if (currentReview()) reviewDialog(id, current, '<p>Could not display the image. Nothing was sent.</p>', false);
+      return;
+    }
+  }
+  // modal() clears consent; bind the one-use approval to this exact preview.
   consent = { id, digest: preview.digest, model: preview.model };
 }
 function staleReview() {
@@ -822,7 +862,41 @@ async function upload(list, use) {
     if (view === 'chat') updateComposer();
   }
 }
+async function attachImage(file) {
+  if (!file || importing || locked) return;
+  if (!cliProviders.includes(model) || !cloudAvailable(model))
+    throw Error('Choose Claude Code CLI or Codex CLI for images.');
+  if (!file.size || file.size > 4 * 1024 * 1024 || !['image/png', 'image/jpeg'].includes(file.type))
+    throw Error('Choose a PNG or JPEG up to 4 MiB.');
+  const ticket = navigation, sources = attached, selected = model, prior = draftImage;
+  importing = true;
+  updateComposer();
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(',')[1]);
+      reader.onerror = reader.onabort = () => reject(Error('Could not read this image.'));
+      reader.readAsDataURL(file);
+    });
+    if (ticket !== navigation || sources !== attached || prior !== draftImage || model !== selected || view !== 'chat')
+      throw Error('Draft changed. Attach the image again.');
+    draftImage = {name: file.name, data};
+    saveDraft();
+  } finally {
+    importing = false;
+    if (view === 'chat') compose();
+  }
+}
 function choose() {
+  if (cliProviders.includes(model) && cloudAvailable(model)) {
+    return modal('Attach to this message',
+      btn('pick-image', '', icon('plus') + (draftImage ? 'Replace image' : 'Attach image'), 'border') +
+      '<p>One still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels. Review the image before sending.</p>' +
+      (attached.length < 4 ? btn('text-files', '', icon('file') + 'Attach text files', 'border') : ''));
+  }
+  chooseText();
+}
+function chooseText() {
   if (attached.length >= 4) return toast('Remove a file to attach another.');
   if (!state.files.some((f) => !attached.includes(f.id))) {
     $('picker').click();
@@ -846,6 +920,22 @@ async function openComposer() {
 }
 async function action(a, id) {
   if (a === 'reconnect') return tick();
+  if (a === 'cli-status' && cliProviders.includes(id)) {
+    modal(display(id), '<p>Checking sign-in…</p>');
+    const stamp = dialogVersion;
+    let message;
+    try {
+      const check = await api('cli-status', { provider: id });
+      message = check.signed_in
+        ? 'Signed in. This checks your account only. Model access and remaining usage can still vary.'
+        : 'Sign in on the computer running AI OS.';
+    } catch (err) {
+      message = err.message || 'Unable to verify sign-in.';
+    }
+    if (stamp === dialogVersion && $('modal').open)
+      modal(display(id), '<p>' + e(message) + '</p>' + btn('close', '', 'Done', 'border'));
+    return;
+  }
   if (a === 'monitor') {
     close();
     toggleHistory(false);
@@ -883,7 +973,7 @@ async function action(a, id) {
   if (a === 'dismiss') return toggleHistory(false);
   if (a === 'close') return close();
   if (a === 'new') {
-    if (!chat && view === 'chat' && ($('prompt').value.trim() || attached.length)) {
+    if (!chat && view === 'chat' && ($('prompt').value.trim() || attached.length || draftImage)) {
       if (!confirm('Clear this unsent draft and start a new chat?')) return;
       retryable.delete('');
       ops.delete('');
@@ -908,6 +998,20 @@ async function action(a, id) {
     return;
   }
   if (a === 'attach') return choose();
+  if (a === 'text-files') {
+    close();
+    return chooseText();
+  }
+  if (a === 'pick-image') {
+    close();
+    $('image-picker').click();
+    return;
+  }
+  if (a === 'detach-image') {
+    draftImage = null;
+    saveDraft();
+    return compose();
+  }
   if (a === 'upload') {
     close();
     $('picker').click();
@@ -1042,6 +1146,11 @@ document.addEventListener('submit', (ev) => {
 document.addEventListener('change', async (ev) => {
   try {
     const id = ev.target.id;
+    if (id === 'image-picker') {
+      const file = ev.target.files[0];
+      ev.target.value = '';
+      await attachImage(file);
+    }
     if (id === 'picker') {
       const files = Array.from(ev.target.files);
       ev.target.value = '';
@@ -1069,10 +1178,10 @@ document.addEventListener('change', async (ev) => {
 });
 function matchesOperation(body, draft) {
   return draft && draft.text.trim() === body.prompt && draft.model === body.model &&
-    draft.harness === body.harness && JSON.stringify(draft.files) === JSON.stringify(body.files);
+    draft.image?.data === body.image && draft.harness === body.harness && JSON.stringify(draft.files) === JSON.stringify(body.files);
 }
 function currentDraft() {
-  return {text: $('prompt').value, files: attached, model, harness: currentHarness().id};
+  return {text: $('prompt').value, files: attached, image: draftImage, model, harness: currentHarness().id};
 }
 // Never resend from Check status. A new Send may reuse the original id
 // after a missing receipt, so even a very late first attempt is deduplicated.
@@ -1123,13 +1232,14 @@ async function deliver(key, checkOnly = false) {
       // Keep anything typed since; clear only the text that was just sent.
       if (matchesOperation(op.body, currentDraft())) {
         attached = [];
+        draftImage = null;
         $('prompt').value = '';
         $('prompt').style.height = '';
       }
       discardDraft(key);
       const kept = draftCache.get(res.chat);
-      if (res.chat !== chat && (kept?.text?.trim() || kept?.files?.length ||
-          $('prompt').value.trim() || attached.length)) {
+      if (res.chat !== chat && (kept?.text?.trim() || kept?.files?.length || kept?.image ||
+          $('prompt').value.trim() || attached.length || draftImage)) {
         // Either composer may have been edited since the original request.
         // Keep each draft under its own key when the receipt arrives.
         saveDraft();
@@ -1183,6 +1293,7 @@ $('ask').addEventListener('submit', async (ev) => {
   const body = retry ? previous : {
     chat, prompt, model, harness: currentHarness().id, files: attached.slice(), request_id: operationId()
   };
+  if (!retry && draftImage) body.image = draftImage.data;
   if (!retry && last) body.expected_last_turn = last;
   ops.set(chat, { body });
   await deliver(chat).catch(fail);
@@ -1219,7 +1330,9 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 async function tick() {
-  if (document.hidden) return;
+  // WebKit can open behind another window. Load once for pending Finder
+  // selections, then suspend polling while the window remains hidden.
+  if (document.hidden && state) return;
   try {
     await refresh(false, true);
   } catch (err) {

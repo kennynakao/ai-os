@@ -144,5 +144,13 @@ function visibility(hidden) {
   assert.equal(requests[2][1].brief, false);
   assert.equal(draws, 2);
   assert.deepEqual([...timers.values()], [5000]);
+  visibility(true);
+  run("state = undefined; revision = ''");
+  await run('tick()');
+  assert.equal(requests.length, 4);
+  assert.equal(draws, 3);
+  assert.equal(timers.size, 0);
+  await run('tick()');
+  assert.equal(requests.length, 4);
 })().catch(e => {console.error(e); process.exitCode = 1});
 """

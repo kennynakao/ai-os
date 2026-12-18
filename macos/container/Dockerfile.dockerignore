@@ -1,0 +1,15 @@
+**
+!system/
+!system/*.py
+!web/
+!web/*.css
+!web/*.js
+!web/*.html
+!web/*.woff2
+!web/*.ttf
+!web/*.webp
+!web/*.svg
+!web/*.txt
+!macos/
+!macos/container/
+!macos/container/demo.py

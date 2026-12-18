@@ -248,6 +248,7 @@ function showActions(files, text, preferred, newChat) {
       model = choice;
       harness = draft.mode;
       attached = draft.existing;
+      draftImage = null;
       $('prompt').value = draft.prompt;
       saveDraft();
       writeLocation();
@@ -276,9 +277,9 @@ function showActions(files, text, preferred, newChat) {
 }
 
 function hasDraft(id) {
-  if (id === chat) return !!($('prompt').value.trim() || attached.length);
+  if (id === chat) return !!($('prompt').value.trim() || attached.length || draftImage);
   const value = draftCache.get(id);
-  return !!(value?.text?.trim() || value?.files?.length);
+  return !!(value?.text?.trim() || value?.files?.length || value?.image);
 }
 
 function downloadText(name, content) {

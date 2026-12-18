@@ -4,7 +4,7 @@
 const draftCache = new Map();
 // Keep unsent text in this document only. A reload discards it.
 function saveDraft() {
-  draftCache.set(chat, { text: $('prompt').value, files: [...attached], model, harness });
+  draftCache.set(chat, { text: $('prompt').value, files: [...attached], image: draftImage, model, harness });
 }
 function discardDraft(id) {
   draftCache.delete(id);
@@ -24,14 +24,14 @@ function dropOrphan(item) {
 }
 function rescueDraft(id) {
   const value = id === chat
-    ? { text: $('prompt').value, files: [...attached], model, harness }
+    ? { text: $('prompt').value, files: [...attached], image: draftImage, model, harness }
     : draftCache.get(id);
   draftCache.delete(id);
   const text = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
   const files = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
-  if (!text.trim() && !files.length) return;
+  if (!text.trim() && !files.length && !value?.image) return;
   // Never ask to replace: a declined prompt used to lose one of the drafts.
-  orphanQueue.unshift({ text, files, model: value.model, harness: value.harness });
+  orphanQueue.unshift({ text, files, image: value.image, model: value.model, harness: value.harness });
   syncOrphan();
   toast(id === chat ? 'This chat was deleted. Your unsent draft was kept below.'
     : 'A chat with an unsent draft was deleted. The draft was kept below.');
@@ -74,11 +74,12 @@ async function recoverDraft(choice) {
   // The writer may have opened another conversation while this one loaded.
   if (ticket !== navigation || chat !== '' || view !== 'chat' || locked) return;
   if (!orphanQueue.includes(item)) return;
-  if (($('prompt').value.trim() || attached.length) &&
+  if (($('prompt').value.trim() || attached.length || draftImage) &&
       !confirm('Replace the draft in the new chat with the recovered text?')) return;
   dropOrphan(item);
   $('prompt').value = item.text;
   attached = item.files;
+  draftImage = item.image || null;
   if (typeof item.model === 'string') model = permittedSelection(item.model);
   if (typeof item.harness === 'string') harness = item.harness;
   compose();
@@ -89,6 +90,7 @@ async function recoverDraft(choice) {
 function restoreDraft(id) {
   const value = draftCache.get(id);
   $('prompt').value = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
+  draftImage = value?.image || null;
   attached = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
   model = typeof value?.model === 'string' ? permittedSelection(value.model) : 'auto';
   harness = typeof value?.harness === 'string' ? value.harness : 'direct';
@@ -292,7 +294,8 @@ function updateComposer() {
   const overflow = model === 'auto' && cloud.length > 0 && size > 8000;
   const footer = $('extras');
   let html = '';
-  if (gone || (hold && !overflow)) $('send').disabled = true;
+  const imageBlocked = draftImage && !cliProviders.includes(model);
+  if (imageBlocked || gone || (hold && !overflow)) $('send').disabled = true;
   // Never send while the screen shows another chat, or while an earlier send is unconfirmed.
   const unsure = ops.get(chat);
   // An existing chat is sent against its latest displayed turn. Without one, wait for a reload.
@@ -318,6 +321,8 @@ function updateComposer() {
   }
   if ((unsure && !locked) || task) {
     // Status controls already explain why Send is off.
+  } else if (imageBlocked) {
+    html = '<small>Remove the image or select Claude Code CLI or Codex CLI.</small>' + btn('models','','Choose model','border');
   } else if (gone) {
     html = '<small class="missing">' + (gone === 1 ? 'An attached file was' : gone + ' attached files were') +
       ' deleted. Remove ' + (gone === 1 ? 'it' : 'them') + ' to send.</small>';
@@ -410,12 +415,13 @@ async function replyAction(action, id) {
     }
     return;
   }
-  if (($('prompt').value.trim() || attached.length) && !confirm('Replace the current draft and its attachments?')) return;
+  if (($('prompt').value.trim() || attached.length || draftImage) && !confirm('Replace the current draft and its attachments?')) return;
   if (action === 'continue') {
     if (!canContinue(turn) || !transcriptReady() || importing || ops.has(chat)) return;
     model = turn.model;
     harness = 'direct';
     attached = [];
+    draftImage = null;
     $('prompt').value = 'Continue';
     compose();
     saveDraft();
@@ -423,6 +429,8 @@ async function replyAction(action, id) {
     $('prompt').focus();
     return;
   }
+  draftImage = null;
+  if (turn.events?.some(event => event.action === 'image')) toast('The original image was not saved. Attach it again.');
   $('prompt').value = turn.question;
   // Keep every original source, including deleted ones, so Send stays disabled
   // until the user deliberately removes them.
