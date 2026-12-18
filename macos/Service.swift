@@ -116,18 +116,24 @@ final class Service {
         return home
     }
 
-    // A stale service.json by itself is never authority to navigate to a port.
-    private func owner() -> Owner? {
-        guard let data else { return nil }
-        let fd = open(data.appendingPathComponent("service.lock").path, O_RDONLY | O_NOFOLLOW)
-        guard fd >= 0 else { return nil }
+    private enum Lease {
+        case available, pending, held(Owner)
+    }
+
+    // The server locks before publishing service.json. A missing or stale
+    // record during a handoff must never be mistaken for a free workspace.
+    private func lease() -> Lease {
+        guard let data else { return .pending }
+        let fd = open(data.appendingPathComponent("service.lock").path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return errno == ENOENT ? .available : .pending }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) != 0, errno == EWOULDBLOCK,
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return .available }
+        guard errno == EWOULDBLOCK,
               let raw = try? Data(contentsOf: data.appendingPathComponent("service.json")),
-              let lease = try? JSONDecoder().decode(Owner.self, from: raw),
-              (1024...65535).contains(lease.port), lease.pid > 1,
-              kill(lease.pid, 0) == 0 else { return nil }
-        return lease
+              let owner = try? JSONDecoder().decode(Owner.self, from: raw),
+              (1024...65535).contains(owner.port), owner.pid > 1,
+              kill(owner.pid, 0) == 0 else { return .pending }
+        return .held(owner)
     }
 
     func healthy(_ url: URL) async -> Bool {
@@ -141,8 +147,8 @@ final class Service {
                   workspace == nil || workspace == info.workspace else { return false }
             if let data {
                 let id = try String(contentsOf: data.appendingPathComponent("workspace.id"), encoding: .ascii)
-                guard let lease = owner(), lease.port == url.port,
-                      child == nil || (child?.isRunning == true && child?.processIdentifier == lease.pid),
+                guard case let .held(owner) = lease(), owner.port == url.port,
+                      child == nil || (child?.isRunning == true && child?.processIdentifier == owner.pid),
                       info.workspace == id.trimmingCharacters(in: .newlines) else { return false }
             }
             workspace = info.workspace
@@ -220,45 +226,64 @@ final class Service {
         return url
     }
 
-    func start() async throws -> URL {
-        let url: URL
-        var errors: Task<String, Never>?
-        if example {
-            url = try await container()
-        } else {
-            _ = try prepareNative()
-            let existing = owner()
-            let port = existing?.port ?? Int.random(in: 49152...65535)
-            url = URL(string: "http://127.0.0.1:\(port)")!
-            if existing == nil {
-                if environment["AIOS_CLAUDE_CLI"] == nil {
-                    environment["AIOS_CLAUDE_CLI"] = await Task.detached { Self.desktopCLI() }.value
-                    try Task.checkCancellation()
-                }
-                let candidates = [resources.appendingPathComponent("Runtime/bin/python3").path,
-                                  "/opt/homebrew/bin/python3.14", "/usr/bin/python3"]
-                guard let python = candidates.first(where: fm.isExecutableFile(atPath:)) else {
-                    throw LaunchFailure("Reinstall AI OS to restore its Python runtime.")
-                }
-                if python == candidates[0] {
-                    // Relocated interpreters may still contain the build host’s OpenSSL paths.
-                    environment["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
-                    environment["OPENSSL_CONF"] = "/dev/null"
-                }
-                let err = Pipe()
-                _ = try run(python, ["-B", "-E", "-s", "-m", "system", "--port", String(port)],
-                            stdout: .nullDevice, stderr: err.fileHandleForWriting)
-                errors = tail(err)
-            }
+    private func launchNative(port: Int) throws -> Task<String, Never> {
+        let candidates = [resources.appendingPathComponent("Runtime/bin/python3").path,
+                          "/opt/homebrew/bin/python3.14", "/usr/bin/python3"]
+        guard let python = candidates.first(where: fm.isExecutableFile(atPath:)) else {
+            throw LaunchFailure("Reinstall AI OS to restore its Python runtime.")
         }
+        if python == candidates[0] {
+            // Relocated interpreters may still contain the build host’s OpenSSL paths.
+            environment["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
+            environment["OPENSSL_CONF"] = "/dev/null"
+        }
+        let err = Pipe()
+        _ = try run(python, ["-B", "-E", "-s", "-m", "system", "--port", String(port)],
+                    stdout: .nullDevice, stderr: err.fileHandleForWriting)
+        return tail(err)
+    }
+
+    func start() async throws -> URL {
+        let exampleURL = example ? try await container() : nil
+        if !example { _ = try prepareNative() }
+        var needsCLI = environment["AIOS_CLAUDE_CLI"] == nil
+        var launchedPort: Int?
+        var errors: Task<String, Never>?
         let deadline = ContinuousClock.now + .seconds(120)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
-            if child?.isRunning == false {
-                let last = await errors?.value.split(whereSeparator: \.isNewline).last.map(String.init)
-                throw LaunchFailure(last ?? "The workspace service stopped during launch.")
+            guard !stopped else { throw CancellationError() }
+            if let exampleURL {
+                if await healthy(exampleURL) { return exampleURL }
+            } else {
+                // Re-read on every probe. The previous app may have been
+                // shutting down, or another launch may have won the lock.
+                let current = lease()
+                if let process = child, !process.isRunning {
+                    if case .available = current {
+                        let last = await errors?.value.split(whereSeparator: \.isNewline).last.map(String.init)
+                        throw LaunchFailure(last ?? "The workspace service stopped during launch.")
+                    }
+                    child = nil
+                }
+                switch current {
+                case .available where child == nil:
+                    if needsCLI {
+                        environment["AIOS_CLAUDE_CLI"] = await Task.detached { Self.desktopCLI() }.value
+                        needsCLI = false
+                        continue // Recheck cancellation and ownership after the asynchronous lookup.
+                    }
+                    let port = Int.random(in: 49152...65535)
+                    errors = try launchNative(port: port)
+                    launchedPort = port
+                case .held(let owner) where child == nil ||
+                    (child?.processIdentifier == owner.pid && launchedPort == owner.port):
+                    let url = URL(string: "http://127.0.0.1:\(owner.port)")!
+                    if await healthy(url) { return url }
+                default:
+                    break // Wait for the lock holder to publish its own service record.
+                }
             }
-            if (example || owner()?.port == url.port), await healthy(url) { return url }
             try await Task.sleep(for: .milliseconds(200))
         }
         throw LaunchFailure("Couldn’t verify this workspace. Quit any other version of AI OS and try again.")
