@@ -567,8 +567,9 @@ function initWorkspace() {
     if (ev.target.id === 'query') moveResult(ev);
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k' && state) {
       ev.preventDefault();
-      if ($('query')) $('query').select();
-      else if (!$('modal').open && !locked) quickSearch();
+      // The old input can outlive a closed dialog until its close event runs.
+      if ($('modal').open) $('query')?.select();
+      else if (!locked) quickSearch();
     }
   });
   document.addEventListener('submit', (ev) => {

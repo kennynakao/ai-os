@@ -50,6 +50,9 @@ class ChatUsability(unittest.TestCase):
     def test_reading_history_while_reply_streams_and_jumping_to_latest(self):
         self.check("jump")
 
+    def test_command_k_reopens_search_before_the_previous_close_event(self):
+        self.check("reopenSearch")
+
 
 CASES = r"""
 const providers = ['claude-cli', 'codex-cli', 'openai'];
@@ -71,6 +74,26 @@ function reader() {
   };
 }
 const cases = {
+  async reopenSearch() {
+    ctx.findContent = () => {};
+    run('initWorkspace()');
+    await syncNow(config(), []);
+    const shortcut = () => {
+      for (const fn of docEvents.keydown)
+        fn({target:elements.prompt,key:'k',metaKey:true,preventDefault() {}});
+    };
+    shortcut();
+    assert.ok(elements.modal.open);
+    run("close()");
+    // The previous input stays in the DOM until the queued close event fires.
+    assert.ok(elements.query && !elements.modal.open);
+    shortcut();
+    assert.ok(elements.modal.open);
+    let selected = false;
+    elements.query.select = () => { selected = true; };
+    shortcut();
+    assert.ok(selected);
+  },
   async jump() {
     run("chat='" + A + "';");
     await syncNow(config(), [{...turnA, model:'codex-cli', status:'running'}]);
