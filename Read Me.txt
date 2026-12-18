@@ -1,5 +1,12 @@
 AI OS    /    Mac and Linux
 
+Mac app for Apple silicon with macOS 26 or later
+Download the DMG from https://github.com/kennynakao/ai-os/releases/tag/v0.9.7
+Open the image, drag AI OS to Applications, and eject the disk.
+The app has an ad hoc signature and no Apple notarization. If macOS blocks
+the download, see docs/mac-app.md for the source build instructions.
+The virtual machine, Docker and the companion launcher are optional.
+
 Encrypted workspace preview 0.9
 Back up your existing data securely before upgrading. The first launch
 of this version migrates saved workspace data. Read docs/vault.md for
@@ -21,7 +28,8 @@ Test Desktop.command     Run Linux without saving changes.
 Run Tests.command        Check the installation with the desktop stopped.
 Environment.command      Open a terminal in the Python environment.
 
-Drop text files on companion/AI OS.app to review them before sending.
+In the Mac app, drag text files into chat or use the paperclip.
+The older companion/AI OS.app also accepts text files for review.
 In Linux Files, right-click a text file and choose Ask AI OS. Highlight a
 paragraph and press Ctrl+Alt+A to prepare a draft from selected text.
 Use Command+K on the Mac or Ctrl+K on Linux to search saved text.

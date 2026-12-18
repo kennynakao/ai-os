@@ -2,13 +2,21 @@
 
 <img src="macos/art/AIOS.png" width="112" alt="A luminous blue folded ring" align="right">
 
-**[Download AI OS for Mac 0.9.6](https://github.com/kennynakao/ai-os/releases/download/v0.9.6/AI-OS-Mac-0.9.6-arm64.dmg)** · [Release notes and checksum](https://github.com/kennynakao/ai-os/releases/tag/v0.9.6) · [Setup and troubleshooting](docs/mac-app.md)
+**[Download AI OS for Mac 0.9.7](https://github.com/kennynakao/ai-os/releases/download/v0.9.7/AI-OS-Mac-0.9.7-arm64.dmg)** · [Release notes and checksum](https://github.com/kennynakao/ai-os/releases/tag/v0.9.7) · [Setup and troubleshooting](docs/mac-app.md)
 
 For Apple silicon with macOS 26 or later. Open the DMG, drag **AI OS** to **Applications**, eject the disk and open AI OS. If you're upgrading, [back up your workspace and matching key](docs/vault.md#before-upgrading) first.
 
 This preview bundles Python and OpenSSL. It is locally signed and has no Apple notarization. If macOS blocks the download, [build from source](docs/mac-app.md#build-from-source).
 
 Try **File → Open Example Container** (⌘2) with Docker Desktop, then press **⌘K** and search for **Aster**. Return to your own workspace with **⌘1**. Docker is optional for the main app.
+
+## New in 0.9.7
+
+- Press **⌘K**, type a model name like **Codex CLI**, then press Return. The draft stays editable. If you attached an image, only compatible models appear.
+- **Jump to latest** gets you back to the newest reply in a long chat. **Finishing** means the app is checking a CLI reply before saving it.
+- Auto shows the proposed cloud provider as your draft crosses the local input limit. Cloud requests still require your approval.
+- File selections and Quick actions stay with the chat you opened them from. A removed skill stays marked until you choose a replacement.
+- Setup preserves a custom model name while downloads run. The Mac app also handles reopening during shutdown.
 
 ## New in 0.9.6
 
@@ -40,9 +48,9 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Older Mac VM preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
-## Upgrading to 0.9.6
+## Upgrading to 0.9.7
 
-Quit AI OS and [back up your workspace and matching key](docs/vault.md#before-upgrading) before replacing the app. Workspaces from 0.9.3 through 0.9.5 open in 0.9.6. The first saved skill adds an encrypted table that 0.9.3 cannot read. For a rollback, use your separate backup or remove all skills in the new version before switching back. Your chats survive skill removal.
+Quit AI OS and [back up your workspace and matching key](docs/vault.md#before-upgrading) before replacing the app. Workspaces from 0.9.3 through 0.9.6 open in 0.9.7. The first saved skill adds an encrypted table that 0.9.3 cannot read. For a rollback, use your separate backup or remove all skills in the new version before switching back. Your chats survive skill removal.
 
 ### Previous releases
 

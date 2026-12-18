@@ -4,7 +4,7 @@
 
 The disk image is for Apple silicon with macOS 26 or later. It contains the workspace, its Python interpreter, encryption library, fonts and local web assets. The app uses an AppKit window and WebKit. No terminal, Docker daemon or Linux virtual machine is needed to open it.
 
-1. [Download the Mac installer](https://github.com/kennynakao/ai-os/releases/download/v0.9.6/AI-OS-Mac-0.9.6-arm64.dmg). The [release page](https://github.com/kennynakao/ai-os/releases/tag/v0.9.6) includes a SHA-256 checksum.
+1. [Download the Mac installer](https://github.com/kennynakao/ai-os/releases/download/v0.9.7/AI-OS-Mac-0.9.7-arm64.dmg). The [release page](https://github.com/kennynakao/ai-os/releases/tag/v0.9.7) includes a SHA-256 checksum.
 2. Open the image, drag **AI OS** into **Applications**, eject the disk and open the app. Keep an older companion launcher in its own folder if you have one.
 3. Grant Documents access if you want Agent files there. The first launch may take a minute. Import a text file and try **File search** immediately. For local chat, choose **Set up a model** and follow the two steps below.
 
@@ -14,7 +14,9 @@ Before replacing an older copy, quit it and back up both the **data** and **keys
 
 ## Find your way around
 
-Use the sidebar button in a wide window to switch between labels and icons. Press **⌘K** to find a chat, file, action or model. Click **Skills** beside the model name to switch between regular chat, built-in modes and installed skills.
+Use the sidebar button in a wide window to switch between labels and icons. Press **⌘K** to find a chat, file, action or model. Try typing **Codex CLI** or **Claude Code CLI** and pressing Return. Your draft stays in place. A provider appears here when the app detects its CLI and **Ask before cloud** is enabled. To check your account, go to **Settings** and select **Check sign-in**.
+
+If you scroll up while the model writes, select **Jump to latest** to return to the newest message. Click **Skills** beside the model name to switch between regular chat, built-in modes and installed skills.
 
 If a request fails, **Try another model** appears when another chat model is available. Choose one to prepare an editable draft. Missing files stay marked until you remove them. Reattach any image. Nothing goes to another provider unless you send and approve a new request.
 
@@ -52,7 +54,7 @@ Open **File actions** on the home screen. **New folder** works in an empty Agent
 
 Choose **Codex CLI** and send a short Direct question. Review the prompt. **Quick reply** is checked for up to 512 characters of plain text when using the default CLI model. It uses a compact chat guide, skips project context, and asks for low reasoning effort. Uncheck it for standard reasoning, especially for complex questions. Files, images, skills and pinned models keep normal settings. Both modes require **Send once** and carry the same account limits.
 
-Progress starts when you approve. The status shows sign-in, connection and response time. AI OS checks for installed CLIs independently of Ollama when you select a CLI directly. With **Settings → Stream responses** on, Claude Code can show text as it arrives. Codex CLI reports whole messages. Only confirmed outputs are saved. A quota error still requires waiting for the provider to reset the account limit or choosing a different model and approving a new request.
+Progress starts when you approve. The status shows sign-in, connection and response time. AI OS checks for installed CLIs independently of Ollama when you select a CLI directly. With **Settings → Stream responses** on, Claude Code can show text as it arrives. Codex CLI reports whole messages. When **Finishing** appears, the text is still provisional. AI OS saves a completed reply after checking the final message and the process exit. If you use Auto and a draft exceeds the local limit of 8,000 characters, the model picker shows the proposed cloud destination when one is available. A quota error still requires waiting for the provider to reset the account limit or choosing a different model and approving a new request.
 
 ## Try the example
 
@@ -78,6 +80,8 @@ Closing a window keeps its session until you quit. Save drafts before quitting, 
 
 ## Build from source
 
+[Download the 0.9.7 source ZIP](https://github.com/kennynakao/ai-os/archive/refs/tags/v0.9.7.zip) and extract it, or check out the `v0.9.7` tag.
+
 For the tested Apple silicon build, install Apple's command line tools and Homebrew, then run `brew install python@3.14 openssl@3`. This branch's runtime packager expects the Homebrew Python 3.14 framework and its specific library dependencies. An unexpected library makes the build stop. Open **macos/Build AI OS.command** or run these commands from the repository root.
 
 ```sh
@@ -88,7 +92,7 @@ open dist/AI-OS.dmg
 
 The build uses the included 1024-pixel artwork and macOS icon tools. To regenerate the artwork, run `python3 macos/art/render.py` first in a development environment with NumPy and Pillow.
 
-The build stages a clean standard library, copies its licenses and dependencies, rewrites local library references, checks encryption support and verifies the signature. It produces `dist/AI-OS.dmg` and `dist/AI-OS.zip`. The smoke test mounts the disk, copies it to a temporary directory and checks a separate workspace, selection review and Monitor. Pass `--container` to also start the persistent example. For development you can point `AIOS_PYTHON_RUNTIME` at a clean relocatable runtime or choose `AIOS_EXTERNAL_PYTHON=1` for a smaller build requiring Python on the destination.
+The build stages a clean standard library, copies its licenses and dependencies, rewrites local library references, checks encryption support and verifies the signature. It produces `dist/AI-OS.dmg` and `dist/AI-OS.zip`. The smoke test mounts the disk, copies it to a temporary directory and checks a separate workspace, selection review and Monitor. Pass `--container` to also start the persistent example. For development you can point `AIOS_PYTHON_RUNTIME` at a clean relocatable runtime or choose `AIOS_EXTERNAL_PYTHON=1` for a smaller build requiring Python on the destination. The DMG verification script expects the full bundled runtime.
 
 ## Verification and follow-ups
 
