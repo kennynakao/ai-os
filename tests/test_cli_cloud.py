@@ -6,6 +6,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import threading
@@ -23,7 +24,7 @@ STUB = r'''
 import json, os, sys, time
 from pathlib import Path
 base = Path(__file__).parent
-provider = Path(__file__).name
+provider = Path(__file__).stem
 mode = (base / "mode").read_text()
 args = sys.argv[1:]
 assert "ANTHROPIC_API_KEY" not in os.environ and "OPENAI_API_KEY" not in os.environ
@@ -91,7 +92,11 @@ class CliCloudTests(unittest.TestCase):
         self.addCleanup(env.stop)
         for name in cli.COMMANDS.values():
             command = self.home / name
-            command.write_text("#!" + sys.executable + "\n" + STUB)
+            # A shebang splits a bundled interpreter path at the space in AI OS.app.
+            script = command.with_suffix(".py")
+            script.write_text(STUB, encoding="utf-8")
+            command.write_text('#!/bin/sh\nexec ' + shlex.quote(sys.executable)
+                               + ' -B ' + shlex.quote(str(script)) + ' "$@"\n')
             command.chmod(0o700)
         self.mode = self.home / "mode"
         self.mode.write_text("ok")

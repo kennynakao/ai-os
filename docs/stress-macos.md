@@ -58,3 +58,21 @@ with a test backlog of 48, temporary keys, a clean engine reopen and synthetic
 children. They do not measure provider latency, production connection limits,
 abrupt power loss, orphaned descendants or sustained memory use. Checking for a
 plaintext marker only tests that sample. No cryptographic assessment was performed.
+
+## Mac app regression checks
+
+The extended run used `AIOS_TEST_BROWSER=1 AIOS_BENCH=1 ./"Run Tests.command"`.
+There were 706 passes and one skip for the optional NIST sample set, plus nine
+passing viewer checks. The test launched isolated Chrome with a local synthetic
+fixture. Workspace checks included 1, 10 and 100 MB fixtures. Reopening the
+100 MB fixture took 0.69 seconds on this run.
+
+All 34 CLI regression tests passed separately on the system Python 3.9.6
+and the app's bundled Python 3.14. The simulated programs launch through
+a quoted interpreter path so they also work from a directory named AI OS.app.
+
+The disk image checks covered strict code signature verification after copying,
+WebKit state, selection review, Monitor and the example container. The example
+kept its workspace ID and starter file after recreation. Automated checks did
+not exercise physical Finder drops, pasting from another app, or the Save panel.
+The Linux desktop and Pi image were not booted on this Mac.
