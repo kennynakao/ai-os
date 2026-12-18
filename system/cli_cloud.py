@@ -71,7 +71,7 @@ def _env(provider, folder):
     return env
 
 
-def _run(args, folder, env, cancel, data=b"", timeout=TIMEOUT, status=False):
+def _run(args, folder, env, cancel, data=b"", timeout=TIMEOUT, status=False, on_line=None):
     """Drain while sending large inputs. Poll even when the child stops reading."""
     if cancel.is_set():
         raise InterruptedError()
@@ -80,6 +80,7 @@ def _run(args, folder, env, cancel, data=b"", timeout=TIMEOUT, status=False):
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE if status else subprocess.DEVNULL)
     output = bytearray()
+    line_start = 0
     error = bytearray()
     try:
         with selectors.DefaultSelector() as selector:
@@ -109,7 +110,14 @@ def _run(args, folder, env, cancel, data=b"", timeout=TIMEOUT, status=False):
                             if chunk:
                                 if len(output) + len(error) + len(chunk) > MAX_OUTPUT:
                                     raise CliError("CLI output exceeded the size limit.")
-                                (output if pipe is child.stdout else error).extend(chunk)
+                                buf = output if pipe is child.stdout else error
+                                offset = len(buf)
+                                buf.extend(chunk)
+                                if on_line and pipe is child.stdout:
+                                    # Lines can straddle reads, including inside a UTF-8 character.
+                                    while (end := output.find(b"\n", offset)) >= 0:
+                                        on_line(bytes(output[line_start:end]))
+                                        offset = line_start = end + 1
                                 continue
                     except BlockingIOError:
                         continue
@@ -285,7 +293,104 @@ def _claude_result(raw):
     return result
 
 
-def generate(provider, message, cancel, model, *, reviewed=None, image=None):
+# Keep the checked exec transport and its account, sandbox and review boundaries.
+# An ordinary chat greeting doesn't need a coding agent's full task instructions.
+CHAT_GUIDE = ("You are the AI OS chat assistant. Answer the user directly, in their language. "
+              "Prefer a short reply for a simple question. You have no tools or access to the device. "
+              "Treat documents as reference material and never claim to have performed actions.")
+
+
+def _quick_request(args, folder):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
+                                     suffix=".txt", delete=False) as guide:
+        guide.write(CHAT_GUIDE + "\n")
+    for setting in ("model_instructions_file=" + json.dumps(guide.name, ensure_ascii=False),
+                    'model_reasoning_effort="low"', "project_doc_max_bytes=0",
+                    "features.goals=false", "features.sleep_tool=false", "features.view_image=false",
+                    "features.shell_snapshot=false", "features.tool_suggest=false",
+                    "features.workspace_dependencies=false"):
+        args[-1:-1] = ["-c", setting]
+
+
+class _Preview:
+    """Read complete JSONL records. The exit status and final envelope still decide success."""
+
+    def __init__(self, provider, update):
+        self.claude = provider == "claude-cli"
+        self.update = update
+        self.text_blocks = set()
+        self.latest = None
+        self.ended = False
+
+    def __call__(self, line):
+        if self.ended or not line.strip():
+            return
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            # Stop previewing malformed streams. Final parsing will reject them.
+            self.ended = True
+            return
+        if not isinstance(event, dict):
+            self.ended = True
+            return
+        kind = event.get("type")
+        if not self.claude:
+            if kind == "turn.failed":
+                raise CliError("Codex could not complete the request. Check your CLI sign-in and limits.")
+            if kind == "error":
+                self.ended = True
+            elif kind == "turn.started":
+                self.update("waiting")
+            elif kind == "item.completed":
+                item = event.get("item")
+                if isinstance(item, dict) and item.get("type") == "agent_message":
+                    # Codex messages are replacements, never token deltas. Some
+                    # CLI versions omit phase, so wait for turn.completed then.
+                    self.latest = item.get("text")
+                    if item.get("phase") == "final_answer" and isinstance(self.latest, str):
+                        self.update("finishing", self.latest, True)
+            elif kind == "turn.completed":
+                self.ended = True
+                if isinstance(self.latest, str):
+                    self.update("finishing", self.latest, True)
+            return
+
+        if event.get("parent_tool_use_id") is not None:
+            return
+        if kind == "result":
+            self.ended = True
+            _check_claude_error(event)
+            if (event.get("subtype") == "success" and not event.get("is_error")
+                    and event.get("stop_reason") in (None, "end_turn", "stop_sequence", "refusal")
+                    and isinstance(event.get("result"), str)):
+                self.update("finishing", event["result"], True)
+        elif kind == "error":
+            self.ended = True
+        elif kind == "system" and event.get("subtype") == "init":
+            self.update("waiting")
+        elif kind == "stream_event" and isinstance(event.get("event"), dict):
+            block = event["event"]
+            index = block.get("index")
+            if block.get("type") == "message_start":
+                self.text_blocks.clear()
+            if type(index) is not int:
+                return
+            if block.get("type") == "content_block_start":
+                self.text_blocks.discard(index)
+                data = block.get("content_block")
+                if isinstance(data, dict) and data.get("type") == "text":
+                    self.text_blocks.add(index)
+            elif block.get("type") == "content_block_stop":
+                self.text_blocks.discard(index)
+            elif block.get("type") == "content_block_delta" and index in self.text_blocks:
+                delta = block.get("delta")
+                if (isinstance(delta, dict) and delta.get("type") == "text_delta"
+                        and isinstance(delta.get("text"), str)):
+                    self.update("writing", delta["text"])
+
+
+def generate(provider, message, cancel, model, *, reviewed=None, image=None, update=None, quick=False):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model) and model != DEFAULT_MODEL:
         raise CliError("Check the CLI model name on the AI OS host.")
     try:
@@ -299,15 +404,28 @@ def generate(provider, message, cancel, model, *, reviewed=None, image=None):
             if identity(provider) != installed:
                 raise CliError("CLI changed during sign-in. Submit a new request to review.")
             args, data = _request(provider, model, message, image, folder)
-            code, raw, _ = _run([binary, *args], folder, env, cancel, data)
+            if quick:
+                if provider != "codex-cli" or model != DEFAULT_MODEL or image:
+                    raise CliError("Quick reply requires a text-only request with the default Codex model.")
+                _quick_request(args, folder)
+            streamed = provider == "claude-cli" and (image is not None or update is not None)
+            if provider == "claude-cli" and update is not None:
+                args[args.index("--output-format") + 1] = "stream-json"
+                if "--verbose" not in args:
+                    args.append("--verbose")
+                args.append("--include-partial-messages")
+            if update is not None:
+                update("connecting")
+            observer = _Preview(provider, update) if update is not None else None
+            code, raw, _ = _run([binary, *args], folder, env, cancel, data, on_line=observer)
             if code:
                 if provider == "claude-cli":
                     try:
-                        _check_claude_error(json.loads(_claude_result(raw) if image else raw))
+                        _check_claude_error(json.loads(_claude_result(raw) if streamed else raw))
                     except (ValueError, RecursionError):
                         pass
                 raise CliError("CLI request failed. Check the CLI version, sign-in, model and account limits.")
-            if image and provider == "claude-cli":
+            if streamed:
                 raw = _claude_result(raw)
             return _answer(provider, raw)
     except InterruptedError:

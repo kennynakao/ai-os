@@ -22,6 +22,9 @@ class CloudCliClientTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("passed", result.stdout)
 
+    def test_quick_option_bound_to_selected_mode_and_cli_progress(self):
+        self.check("quick")
+
     def test_image_draft_and_decoded_review(self):
         self.check("images")
 
@@ -49,6 +52,31 @@ const config = (cloud=providers, prefs='ask', reviews=[]) => base({
   cloud_models: Object.fromEntries(providers.map(id => [id, '<' + id + '>'])),
 });
 const cases = {
+  async quick() {
+    const model = 'codex-cli', reviews = [{id:R, chat:A, model, title:'Q'}];
+    for (const checked of [true, false]) {
+      await syncNow(config(providers,'ask',reviews), []);
+      const opening = run(`review('${R}')`);
+      await flush();
+      reply(take('review'), {id:R, model, provider_model:'CLI default', message:'hello',
+        digest:'a'.repeat(64), quick_digest:'b'.repeat(64)});
+      await opening;
+      assert.match(elements.inside.innerHTML, /id="quick-reply" checked/);
+      $el('quick-reply').checked = checked;
+      const request = run(`action('approve','${R}')`);
+      await flush();
+      const approval = take('approve');
+      assert.deepEqual(approval.body, {id:R, digest:(checked ? 'b' : 'a').repeat(64)});
+      reply(approval, {});
+      await sync(config(), []);
+      await request;
+    }
+    run("turns=[{id:'x', model:'codex-cli', status:'running', answer:''}]");
+    run("liveChanges({x:{cli_stage:'waiting',cli_seconds:3,answer:''}},true)");
+    assert.equal(elements['waiting-x'].textContent, 'Waiting for Codex · 3s');
+    run("liveChanges({x:{cli_stage:'finishing',cli_seconds:4,answer:'<draft>'}},true)");
+    assert.equal(elements['response-x'].textContent, '<draft>');
+  },
   async localVision() {
     const state = config([], 'off');
     state.inventory = {online:true, cloud:[], models:[

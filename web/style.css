@@ -285,6 +285,16 @@ p {
   margin: 7px 0 0;
   padding: 5px;
 }
+.quick-reply {
+  display: flex;
+  gap: 12px;
+  margin: 12px 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.quick-reply input { flex: none; accent-color: var(--warm); }
+.quick-reply small { color: var(--dim); display: block; line-height: 1.5; }
 .waiting {
   display: flex;
   gap: 10px;

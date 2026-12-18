@@ -8,6 +8,12 @@ Unzip the project and open **macos/Build AI OS.command** with the [build prerequ
 
 Try **File → Open Example Container** (⌘2) with Docker Desktop, then press **⌘K** and search for **Aster**. Return to your own workspace with **⌘1**. Docker is optional for the main app.
 
+## New in 0.9.5
+
+Short, text-only Direct questions to the default **Codex CLI** offer **Quick reply** in the approval window. Leave it on for compact chat instructions and low reasoning effort. Turn it off for the usual coding instructions and reasoning settings. The account and model stay the same. This option does not request a priority billing tier.
+
+The chat shows time since approval and the current stage. With streaming enabled, Claude Code can return text in pieces. Codex CLI sends complete messages. The app displays available text while the CLI finishes, and only saves a reply after a successful exit and valid terminal event. Connection and model delays still affect response time.
+
 ## New in 0.9.4
 
 - **Install a skill** on the home screen accepts a public GitHub repository, folder, or `SKILL.md` link. Choose a skill, review the text, then click **Install skill**. You can also paste instructions offline. **Use in chat** selects the skill. Choose **Direct** to stop using it.
@@ -24,9 +30,9 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Older Mac VM preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
-## Upgrading to 0.9.4
+## Upgrading to 0.9.5
 
-Quit AI OS and [back up your workspace and matching key](docs/vault.md#before-upgrading) before replacing the app. Existing 0.9.3 workspaces open in 0.9.4. The first saved skill adds an encrypted table that 0.9.3 cannot read. For a rollback, use your separate backup or remove all skills in the new version before switching back. Your chats survive skill removal.
+Quit AI OS and [back up your workspace and matching key](docs/vault.md#before-upgrading) before replacing the app. Existing 0.9.3 and 0.9.4 workspaces open in 0.9.5. The first saved skill adds an encrypted table that 0.9.3 cannot read. For a rollback, use your separate backup or remove all skills in the new version before switching back. Your chats survive skill removal.
 
 ### Previous releases
 
@@ -151,7 +157,7 @@ The forwarded workspace opens on [port 8766](http://127.0.0.1:8766/). The Pi vir
 
 The original image can include metadata such as GPS coordinates. Strip sensitive metadata before attaching it. AI OS checks the image structure and dimensions, then displays the decoded preview before enabling approval. The message goes through standard input. Claude receives image bytes in a structured message. Codex reads a private temporary file removed when the request finishes. AI OS saves the prompt, answer and an attachment event in history. The image itself stays out of chat history. Images require an explicitly selected CLI. Text imports, local agents, workflows, automatic routing and API chat retain their existing behavior.
 
-AI OS launches the CLI from a fresh temporary directory. It excludes previous turns and saved Context. The CLI can add its own system instructions and account information. Usage is subject to your account's terms and limits. Replies appear when complete. A failed CLI request does not retry through an API. Local Agent and workflow model calls stay local.
+AI OS launches the CLI from a fresh temporary directory. It excludes previous turns and saved Context. The CLI can add its own system instructions and account information. Usage is subject to your account's terms and limits. The Stream responses setting controls whether text can appear before the CLI exits. A failed CLI request does not retry through an API. Local Agent and workflow model calls stay local.
 
 AI OS looks for `claude` and `codex` on the service's PATH and in common local install directories. Set **AIOS_CLAUDE_CLI** or **AIOS_CODEX_CLI** to an absolute executable path if needed. By default the CLI chooses its model. To pin a model, set **AIOS_CLAUDE_CLI_MODEL** or **AIOS_CODEX_CLI_MODEL** in the service environment. Restart AI OS after changes.
 

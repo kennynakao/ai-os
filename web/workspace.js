@@ -243,7 +243,7 @@ function showModels() {
   const permitted = state.prefs.cloud === 'ask' && inv.cloud.length > 0;
   const cloudChoice = (id) => {
     const cli = cliProviders.includes(id);
-    const hint = cli ? 'CLI sign-in · Reply shown when complete' : 'Separate API billing';
+    const hint = cli ? (id === 'codex-cli' ? 'CLI sign-in · Quick reply for short chats' : 'CLI sign-in · Supports streaming') : 'Separate API billing';
     return choices(id, display(id), [state.cloud_models[id], hint].filter(Boolean).join(' · '), cli ? 'code' : 'cloud');
   };
   const suggestion = inv.models.find((item) => item.name === state.compute?.recommended);
@@ -383,7 +383,7 @@ function transcript() {
           (['stopped', 'failed'].includes(turn.status)
             ? `<p class="notice">Incomplete response. ${e(turn.reason || '')}</p>` : '')
         : pending
-          ? `<div class="waiting" id="response-${e(turn.id)}"><span class="dot"></span> ` + (turn.status === 'stopping' ? 'Stopping…' : 'Working…') + '</div>'
+          ? `<div class="waiting" id="response-${e(turn.id)}"><span class="dot"></span><span id="waiting-${e(turn.id)}">${e(waitLabel(turn))}</span></div>`
           : `<p>${e(turn.status === 'interrupted' ? 'Interrupted at restart.' : turn.reason)}</p>`;
     return `<article class="turn" id="turn-${e(turn.id)}"><div class="user">${e(turn.question)}</div>
       ${files ? '<div class="buttons sources">' + files + '</div>' : ''}

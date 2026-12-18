@@ -152,5 +152,18 @@ function visibility(hidden) {
   assert.equal(timers.size, 0);
   await run('tick()');
   assert.equal(requests.length, 4);
+  visibility(false);
+  await new Promise(resolve => setImmediate(resolve));
+  reply = {revision:'cli', state:{jobs:[{status:'running',model:'codex-cli'}]},
+           turns:[{id:'x',model:'codex-cli',status:'running',answer:''}]};
+  await run('tick()');
+  assert.deepEqual([...timers.values()], [140]);
+  visibility(true);
+  assert.deepEqual([...timers.values()], [1000]);
+  reply = {revision:'finished', state:{jobs:[{status:'done',model:'codex-cli'}]},
+           turns:[{id:'x',model:'codex-cli',status:'done',answer:'ready'}]};
+  await run('tick()');
+  assert.equal(run('turns[0].answer'), 'ready');
+  assert.equal(timers.size, 0);
 })().catch(e => {console.error(e); process.exitCode = 1});
 """

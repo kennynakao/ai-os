@@ -504,7 +504,7 @@ function settings() {
   return (
     intro('Settings', 'Saved on this device. The next request uses your updated settings.') +
     section('Chat') +
-    `<div class="panel"><label class="row"><div><strong>Stream responses</strong><small>Show text as it arrives. CLI replies appear when complete.</small></div><input type="checkbox" id="stream" ${stream ? 'checked' : ''}></label>
+    `<div class="panel"><label class="row"><div><strong>Stream responses</strong><small>Show available text as it arrives. Codex CLI returns complete messages.</small></div><input type="checkbox" id="stream" ${stream ? 'checked' : ''}></label>
  <label class="row"><div><strong>Cloud access</strong><small>Review and approve each outgoing message before sending.</small></div><select id="cloud"><option value="off">Local only</option><option value="ask" ${cloud === 'ask' ? 'selected' : ''}>Ask before cloud</option></select></label></div>` +
     section('Cloud via CLI') +
     '<p>Sign in to a CLI on the computer running AI OS. Choose Ask before cloud, then select the CLI in chat. Usage may count toward your account limits.</p>' +
@@ -583,6 +583,14 @@ function render(force = false) {
   if (watch && $('modal').open) trace(watch);
 }
 let sequence = 0, importing = false, revision = '', lastSnapshot = 0;
+function waitLabel(turn) {
+  if (turn.status === 'stopping') return 'Stopping…';
+  if (!turn.cli_stage) return 'Working…';
+  const provider = turn.model === 'codex-cli' ? 'Codex' : 'Claude';
+  const stage = {checking: 'Checking sign-in', connecting: 'Connecting to ' + provider,
+    waiting: 'Waiting for ' + provider, writing: provider + ' is writing', finishing: 'Finishing reply'};
+  return (stage[turn.cli_stage] || 'Working') + ' · ' + (Number(turn.cli_seconds) || 0) + 's';
+}
 function liveChanges(updates, paint) {
   for (const [id, update] of Object.entries(updates)) {
     if ('progress' in update) {
@@ -594,7 +602,18 @@ function liveChanges(updates, paint) {
       continue;
     }
     const turn = turns.find((item) => item.id === id);
-    if (!turn || !update.answer || turn.answer === update.answer) continue;
+    if (!turn) continue;
+    if (update.cli_stage && !update.answer && !turn.answer) {
+      if (turn.cli_stage === update.cli_stage && turn.cli_seconds === update.cli_seconds) continue;
+      turn.cli_stage = update.cli_stage;
+      turn.cli_seconds = update.cli_seconds;
+      if (paint && view === 'chat') {
+        const label = $('waiting-' + id);
+        if (label) label.textContent = waitLabel(turn);
+      }
+      continue;
+    }
+    if (!update.answer || turn.answer === update.answer) continue;
     turn.answer = update.answer;
     if (!paint || view !== 'chat') continue;
     const output = $('response-' + id);
@@ -608,6 +627,11 @@ function liveChanges(updates, paint) {
     output.textContent = update.answer;
     if (follow) pane.scrollTop = pane.scrollHeight;
   }
+}
+// WebKit may mark a covered window hidden. Keep a pending CLI answer
+// up to date in that window, then resume normal suspension immediately.
+function watchingCLI() {
+  return view === 'chat' && turns.some(t => cliProviders.includes(t.model) && t.status === 'running');
 }
 async function refresh(force = false, polling = false) {
   clearTimeout(timer);
@@ -651,9 +675,11 @@ async function refresh(force = false, polling = false) {
   } catch (err) {
     if (seq === sequence) throw err;
   } finally {
-    if (seq === sequence && !document.hidden) {
+    if (seq === sequence && document.hidden && watchingCLI() && $('network').hidden) {
+      timer = setTimeout(tick, 1000);
+    } else if (seq === sequence && !document.hidden) {
       const busy = state?.workflows?.runs?.some((j) => ['queued', 'running'].includes(j.status)) || state?.jobs.some((j) => active(j) && j.status !== 'approval');
-      timer = setTimeout(tick, busy ? 350 : 5000);
+      timer = setTimeout(tick, watchingCLI() ? 140 : busy ? 350 : 5000);
     }
   }
 }
@@ -718,13 +744,16 @@ async function review(id) {
     return;
   }
   const terms = cliProviders.includes(current.model)
-    ? 'Uses the CLI sign-in on the computer running AI OS. This may count toward account limits. The reply appears when complete.'
+    ? 'Uses the CLI sign-in on the computer running AI OS. This may count toward account limits. Only this request is shared.'
     : 'Uses separate API billing.';
   const hasImage = 'image' in preview || 'mime' in preview;
+  const quick = current.model === 'codex-cli' && !hasImage && /^[0-9a-f]{64}$/.test(preview.quick_digest || '');
+  const speed = quick ? '<label class="row quick-reply"><input type="checkbox" id="quick-reply" checked>' +
+    '<span><strong>Quick reply</strong><small>Use shorter chat instructions and low reasoning effort. Turn off for harder questions.</small></span></label>' : '';
   reviewDialog(id, current,
     `<p class="wrap">${e(preview.provider_model)} · ${terms} Previous messages are excluded.</p>` +
     `<div class="label">Full outgoing message</div><pre id="review-message">${e(preview.message)}</pre>` +
-    (hasImage ? '<p>Original image, including embedded metadata. AI OS does not save it in chat.</p>' +
+    speed + (hasImage ? '<p>Original image, including embedded metadata. AI OS does not save it in chat.</p>' +
       '<canvas id="review-image" role="img" aria-label="Outgoing image" style="max-width:100%;height:auto"></canvas>' : ''), !hasImage);
   reviewTicket = ticket;
   if (hasImage) {
@@ -752,7 +781,7 @@ async function review(id) {
     }
   }
   // modal() clears consent; bind the one-use approval to this exact preview.
-  consent = { id, digest: preview.digest, model: preview.model };
+  consent = { id, digest: preview.digest, model: preview.model, ...(quick ? {quick: preview.quick_digest} : {}) };
 }
 function staleReview() {
   consent = null;
@@ -769,7 +798,14 @@ async function approve(id) {
     toast('Open Review again. The preview is missing or out of date.');
     return false;
   }
-  await api('approve', { id, digest: granted.digest });
+  const digest = granted.quick && $('quick-reply')?.checked ? granted.quick : granted.digest;
+  try {
+    await api('approve', { id, digest });
+  } catch (error) {
+    // The request may already be running. Resync without repeating approval.
+    if (error.uncertain) await refresh(true).catch(() => {});
+    throw error;
+  }
   return true;
 }
 // Uploads whose outcome is unknown, keyed by a fingerprint of the exact
@@ -1358,8 +1394,8 @@ document.addEventListener('keydown', (ev) => {
 });
 async function tick() {
   // WebKit can open behind another window. Load once for pending Finder
-  // selections, then suspend polling while the window remains hidden.
-  if (document.hidden && state) return;
+  // selections. Hidden windows suspend polling when the reply is done.
+  if (document.hidden && state && (!watchingCLI() || !$('network').hidden)) return;
   try {
     await refresh(false, true);
   } catch (err) {
@@ -1375,6 +1411,8 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     lastSnapshot = -Infinity;
     tick();
+  } else if (watchingCLI() && $('network').hidden) {
+    timer = setTimeout(tick, 1000);
   }
 });
 document.addEventListener('DOMContentLoaded', () => {

@@ -61,6 +61,15 @@ def harness_modes(events):
     }
 
 
+def live_turn(work):
+    """The connected chat gets only assistant text and fixed, non-sensitive progress."""
+    result = {"answer": work["partial"]}
+    if "cli_started" in work:
+        result.update(cli_stage=work.get("cli_stage", "checking"),
+                      cli_seconds=max(0, int(time.monotonic() - work["cli_started"])))
+    return result
+
+
 class Engine:
     def __init__(self, home):
         self.store = Store(home)
@@ -142,7 +151,7 @@ class Engine:
             # Never include file contents, pending cloud requests, or another
             # conversation's text in a live progress update.
             return {
-                job: ({"answer": work["partial"]} if chat and work["chat"] == chat
+                job: (live_turn(work) if chat and work["chat"] == chat
                       else {"progress": work["progress"]})
                 for job, work in self.active.items()
                 if work.get("pull") or (chat and work["chat"] == chat)
@@ -155,8 +164,16 @@ class Engine:
             if body.get("brief") is True and since == self.store.revision + chat:
                 return {"updates": updates()}
 
-        # Any slow Ollama inventory check must happen outside the worker lock.
-        inventory = self.inventory()
+            # During an approved CLI call (and on the poll that picks up its
+            # result), use the last model list. A local probe can block for
+            # seconds even when the CLI has already finished.
+            foreground = (body.get("brief") is True or
+                          any(w.get("model") in cli_cloud.COMMANDS and w["chat"] == chat
+                              for w in self.active.values()))
+        with self._catalog_lock:
+            inventory = self.catalog if foreground else None
+        if inventory is None:
+            inventory = self.inventory()
         with self.lock:
             # Workflow recovery can change the cursor. Capture it after
             # recovery and read every part of the view from one snapshot.
@@ -268,7 +285,13 @@ class Engine:
                     raise ValueError("CLI unavailable. Check its path on the AI OS host.")
             token = uid()
             digest = consent_digest(token, job, run["model"], provider_model, run["payload"], image)
-            run["consent"] = (token, digest)
+            # Both choices belong to one review. Using either consumes both.
+            quick = None
+            if (run["model"] == "codex-cli" and provider_model == cli_cloud.DEFAULT_MODEL
+                    and not image and not run["files"] and run["payload"] == run["prompt"]
+                    and len(run["payload"]) <= 512):
+                quick = consent_digest(token + "/quick", job, run["model"], provider_model, run["payload"])
+            run["consent"] = (token, digest, quick)
             return dict(
                 id=job,
                 chat=run["chat"],
@@ -276,6 +299,7 @@ class Engine:
                 provider_model=provider_model,
                 message=run["payload"],
                 digest=digest,
+                **({"quick_digest": quick} if quick else {}),
                 **({"image": image.encoded(), "mime": image.mime} if image else {}),
             )
 
@@ -292,7 +316,7 @@ class Engine:
                 row["status"] = pending["status"]
                 row.update({k: v for k, v in pending["changes"].items() if k in ("answer", "reason")})
             if row["id"] in self.active:
-                row["answer"] = self.active[row["id"]]["partial"]
+                row.update(live_turn(self.active[row["id"]]))
         return rows
 
     def submit(self, body):
@@ -334,7 +358,11 @@ class Engine:
                 request.append(image.fingerprint())
             digest = hashlib.sha256(json.dumps(request, separators=(",", ":")).encode()).hexdigest()
             receipt = (identity, digest)
-        inventory = self.inventory()
+        if isinstance(selected, str) and selected in cli_cloud.COMMANDS:
+            # An explicit CLI route has no dependency on local model discovery.
+            inventory = dict(models=[], cloud=[selected] if cli_cloud.identity(selected) else [])
+        else:
+            inventory = self.inventory()
         with self.lock:
             if self.closing.is_set():
                 raise ValueError(CLOSING)
@@ -682,10 +710,21 @@ class Engine:
                 if model in cli_cloud.COMMANDS:
                     # CLI calls are confined to this approved branch. Local agent,
                     # workflow and Ollama transports cannot invoke a CLI.
+                    def preview(stage, text="", replace=False):
+                        if stop.is_set():
+                            raise InterruptedError()
+                        work["cli_stage"] = stage
+                        if text and work["stream"]:
+                            text.encode("utf-8")
+                            work["partial"] = text if replace else work["partial"] + text
+
+                    if work.get("quick"):
+                        log("route", "Quick reply · compact chat instructions and low reasoning effort.")
                     try:
-                        answer = cli_cloud.generate(model, messages[0]["content"], stop,
-                                                    work["approved_model"], reviewed=work["reviewed_cli"],
-                                                    image=work.get("image"))
+                        answer = cli_cloud.generate(
+                            model, messages[0]["content"], stop, work["approved_model"],
+                            reviewed=work["reviewed_cli"], image=work.get("image"),
+                            update=preview, quick=work.get("quick", False))
                     except cli_cloud.CliError as error:
                         raise providers.ProviderError(str(error)) from None
                 else:
@@ -773,8 +812,11 @@ class Engine:
                     )
                 )
                 log("stop" if stopped else "error", why)
-                # A visible partial is recoverable, never a completed turn or a hook input.
-                partial = {} if work.get("pull") or not work.get("partial") else {"answer": work["partial"]}
+                # A CLI preview is provisional until the terminal event and exit
+                # status agree. Never commit rejected CLI text to the workspace.
+                partial = {}
+                if model not in cli_cloud.COMMANDS and work.get("partial") and not work.get("pull"):
+                    partial["answer"] = work["partial"]
                 self._finish(job, work, "stopped" if stopped else "failed", reason=why, **partial)
         else:
             # Hooks see only answers that are saved. A pending answer is kept
@@ -789,7 +831,10 @@ class Engine:
         consent = run.pop("consent", None)
         if consent is None or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             return False
-        token, issued = consent
+        token, issued, quick = consent
+        use_quick = quick is not None and hmac.compare_digest(quick, digest)
+        if use_quick:
+            token, issued = token + "/quick", quick
         if run["model"] in cli_cloud.COMMANDS and (
                 not run.get("reviewed_cli") or run["reviewed_cli"] != cli_cloud.identity(run["model"])):
             return False
@@ -797,6 +842,7 @@ class Engine:
         current = consent_digest(token, job, run["model"], provider_model, run["payload"], run.get("image"))
         if hmac.compare_digest(digest, issued) and hmac.compare_digest(current, issued):
             run["approved_model"] = provider_model
+            run["quick"] = use_quick
             return True
         return False
 
@@ -824,6 +870,8 @@ class Engine:
                     "running",
                 )
                 run["granted"] = True
+                if run["model"] in cli_cloud.COMMANDS:
+                    run["cli_started"] = time.monotonic()
                 # Never reuse an approval whose worker did not start.
                 self._launch(job, run, "interrupted",
                              "Could not start the approved request. No request was sent. "

@@ -10,7 +10,7 @@ The disk image is for Apple silicon with macOS 26 or later. It contains the work
 
 This preview has an ad-hoc signature. It lacks a Developer ID signature and Apple notarization. macOS can block a downloaded copy. Use the local build below in that case.
 
-Before replacing an older copy, quit it and back up both the **data** and **keys** folders listed below. Once you install a skill, older versions cannot read the updated workspace until you remove all skills in 0.9.4.
+Before replacing an older copy, quit it and back up both the **data** and **keys** folders listed below. Once you install a skill, older versions cannot read the updated workspace until you remove all skills in 0.9.4 or later.
 
 ## Install a skill
 
@@ -39,6 +39,12 @@ The private engine stores its models under `~/Library/Application Support/AI OS/
 ## Try verified file actions
 
 Open **Try file actions** on the home screen. **New folder** works in an empty Agent folder. To test copying, place a disposable `notes.txt` in the folder shown, click **Copy**, and review the draft. Propose the step, check both paths, then choose **Allow copy**. A completed verification shows the byte count and SHA-256 digest. If the destination exists, the copy stops. Changes to an existing source after a prior read can also block an edit. Canceling a later step keeps earlier approved work.
+
+## CLI reply speed
+
+Choose **Codex CLI** and send a short Direct question. Review the prompt. **Quick reply** is checked for up to 512 characters of plain text when using the default CLI model. It uses a compact chat guide, skips project context, and asks for low reasoning effort. Uncheck it for standard reasoning, especially for complex questions. Files, images, skills and pinned models keep normal settings. Both modes require **Send once** and carry the same account limits.
+
+Progress starts when you approve. The status shows sign-in, connection and response time. AI OS checks for installed CLIs independently of Ollama when you select a CLI directly. With **Settings → Stream responses** on, Claude Code can show text as it arrives. Codex CLI reports whole messages. Only confirmed outputs are saved. A quota error still requires waiting for the provider to reset the account limit or choosing a different model and approving a new request.
 
 ## Try the example
 
