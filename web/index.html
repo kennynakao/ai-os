@@ -27,7 +27,10 @@
   <body>
     <div id="layout" class="compact">
       <aside id="side" aria-label="Workspace">
-        <img src="/icon.svg" alt="AI OS" class="logo" width="36" height="36" />
+        <div class="brand">
+          <img src="/icon.svg" alt="AI OS" class="logo" width="36" height="36" />
+          <strong>AI OS</strong>
+        </div>
         <button
           class="new"
           data-act="new"
@@ -42,7 +45,7 @@
           <button data-act="history" aria-label="Chat history" aria-controls="history" aria-expanded="false">
             <span data-icon="history"></span>
           </button>
-          <button data-act="tab" data-id="library" aria-label="Models &amp; harnesses">
+          <button data-act="tab" data-id="library" aria-label="Models &amp; skills">
             <span data-icon="library"></span>
           </button>
           <button
@@ -85,13 +88,16 @@
       </section>
       <main>
         <header>
+          <button id="side-toggle" data-act="side-toggle" aria-label="Collapse sidebar" title="Collapse sidebar" aria-controls="side" aria-expanded="true">
+            <span data-icon="sidebar"></span>
+          </button>
           <strong class="wordmark">AI OS</strong><span class="separator"></span>
           <span id="viewTitle" class="cut">Chat</span><span class="spacer"></span>
           <button class="quick" data-act="quick" aria-label="Search workspace" title="Search workspace" aria-keyshortcuts="Meta+K Control+K">
             <span data-icon="search"></span><span class="quick-label">Search</span><kbd id="quick-key">⌘ K</kbd>
           </button>
           <button
-            class="device"
+            class="device" id="device-info"
             data-act="tab"
             data-id="host"
             title="Environment"
@@ -144,7 +150,7 @@
                 id="harness"
                 data-act="harnesses"
                 aria-haspopup="dialog"
-                aria-label="Select harness"
+                aria-label="Choose a skill"
               >
                 <span data-icon="harness"></span><span class="cut" id="harness-name">Direct</span
                 ><span data-icon="down"></span>
@@ -169,7 +175,7 @@
       id="picker"
       accept=".md,.txt,.csv,.tsv,.json,.py,.log,.html,.js,.css,.yaml,.yml,.xml"
     />
-    <div id="drop" hidden><span data-icon="file"></span><strong>Drop files to attach</strong><small>Up to four text files, 250 KB each</small></div>
+    <div id="drop" hidden><span data-icon="file"></span><strong>Drop files to attach</strong><small>One PNG or JPEG, or up to four text files</small></div>
     <dialog id="modal" aria-labelledby="dialog-title"><div id="inside"></div></dialog>
     <div role="status" id="message" hidden></div>
   </body>

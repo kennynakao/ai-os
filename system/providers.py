@@ -294,6 +294,13 @@ def supports_vision(meta):
             and not _remote(meta))
 
 
+def configured_cloud():
+    """Discover configured cloud routes without contacting a model service."""
+    cloud = [name for name in cli_cloud.COMMANDS if cli_cloud.executable(name)]
+    cloud.extend(name for name in _CLOUD if _key(name))
+    return cloud
+
+
 def inventory():
     """Read local inventory only. Cloud availability indicates configuration, not login.
 
@@ -301,9 +308,7 @@ def inventory():
     selector, Auto and the router share one filter. Installed models that
     cannot chat (for example embedding models) are listed under ``other``.
     """
-    cloud = [name for name in cli_cloud.COMMANDS if cli_cloud.executable(name)]
-    cloud.extend(name for name in _CLOUD if _key(name))
-    result = {"cloud": cloud, "models": [], "online": False}
+    result = {"cloud": configured_cloud(), "models": [], "online": False}
     try:
         entries = _tags()
     except ProviderError:

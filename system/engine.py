@@ -167,11 +167,16 @@ class Engine:
             # During an approved CLI call (and on the poll that picks up its
             # result), use the last model list. A local probe can block for
             # seconds even when the CLI has already finished.
-            foreground = (body.get("brief") is True or
-                          any(w.get("model") in cli_cloud.COMMANDS and w["chat"] == chat
-                              for w in self.active.values()))
+            cli_chat = any(w.get("model") in cli_cloud.COMMANDS and w["chat"] == chat
+                           for w in self.active.values())
+            foreground = body.get("brief") is True or cli_chat
         with self._catalog_lock:
             inventory = self.catalog if foreground else None
+        if inventory is None and cli_chat:
+            # A model install can invalidate the catalog between review and
+            # approval. Never put an Ollama scan on a CLI's critical path.
+            # Leave the cache empty so the next regular poll can refresh it.
+            inventory = dict(cloud=providers.configured_cloud(), models=[], online=False)
         if inventory is None:
             inventory = self.inventory()
         with self.lock:
@@ -358,7 +363,11 @@ class Engine:
                 request.append(image.fingerprint())
             digest = hashlib.sha256(json.dumps(request, separators=(",", ":")).encode()).hexdigest()
             receipt = (identity, digest)
-        if isinstance(selected, str) and selected in cli_cloud.COMMANDS:
+        if selected == "search":
+            # File search only reads the selected documents. A slow or
+            # unavailable model service must not delay submission or replay.
+            inventory = dict(models=[], cloud=[])
+        elif isinstance(selected, str) and selected in cli_cloud.COMMANDS:
             # An explicit CLI route has no dependency on local model discovery.
             inventory = dict(models=[], cloud=[selected] if cli_cloud.identity(selected) else [])
         else:
@@ -368,7 +377,8 @@ class Engine:
                 raise ValueError(CLOSING)
             # Pending outcomes keep their own write, separate from this request.
             self._settle()
-            previous, prefs, files = self._submit_reads(receipt, chat, expected, ids)
+            previous, prefs, files, saved_skill = self._submit_reads(
+                receipt, chat, expected, ids, key if imported else None)
             if previous:
                 return previous
             # A lost receipt remains replayable even if the model was removed.
@@ -379,7 +389,7 @@ class Engine:
                 raise ValueError("Choose an installed vision model, Claude Code CLI or Codex CLI for images.")
             question = prompt
             if imported:
-                harness = self.skills.get(key)
+                harness = saved_skill
                 question = skill_library.PREFIX + harness["content"] + skill_library.REQUEST + prompt
             size = len(question) + sum(len(f["content"]) for f in files)
             route = decide(body.get("model", "auto"), inventory, prefs, size, bool(files))
@@ -413,7 +423,7 @@ class Engine:
                         raise ValueError(f"This skill and question need {len(question):,} characters. "
                                          f"Use a shorter skill or question to fit the {limit:,}-character local budget.")
                     prepared, sampled = harnesses.direct_details(
-                        question, files, remote=route.model in CLOUD, limit=limit)
+                        question, files, remote=route.model in CLOUD, limit=limit, rank_by=prompt)
                     skills = ["Reviewed instructions · SHA-256 " + key[6:18]]
                 else:
                     prepared, skills = harnesses.prepare(
@@ -465,10 +475,10 @@ class Engine:
                 self._launch(job, work, "failed", "Could not start the task. Try again.")
             return {"id": job, "chat": chat}
 
-    def _submit_reads(self, receipt, chat, expected, ids):
+    def _submit_reads(self, receipt, chat, expected, ids, skill_id):
         """Everything submit needs from the workspace, from one decrypted snapshot.
 
-        Hold self.lock. Return (previous, prefs, files); previous is the saved
+        Hold self.lock. Return (previous, prefs, files, skill); previous is the saved
         reply for an exact retry, in which case nothing else is read. Read-only:
         the vault publishes nothing for it, so a successful chat still costs
         exactly the job write in submit and the outcome write when it ends.
@@ -484,7 +494,7 @@ class Engine:
             if receipt:
                 previous = self.store.submission(*receipt)
                 if previous:
-                    return previous, None, None
+                    return previous, None, None, None
             if expected is not None:
                 # Enforce the transcript the sender saw. Other clients can
                 # append or delete turns between rendering and clicking Send.
@@ -511,7 +521,8 @@ class Engine:
                 raise ValueError("Finish another task first.")
             prefs = self.store.prefs()
             files = [self.store.file(fid) for fid in ids]
-        return None, prefs, files
+            skill = self.skills.get(skill_id) if skill_id else None
+        return None, prefs, files, skill
 
     def _payload(self, work, remote=False):
         if not remote and work.get("direct_input") is not None:
@@ -680,7 +691,7 @@ class Engine:
                     "Start Ollama and install a model, or attach a file for local text search."
                 )
             elif model == "search":
-                log("tool", "Ranked passages by word overlap on this device.")
+                log("tool", "Searched for literal text, then ranked partial matches when needed.")
                 answer = "Local search · passages from the selected files\n\n" + "\n\n".join(
                     f["name"] + "\n" + excerpts(work["prompt"], f["content"], 1150, matches_only=True)
                     for f in work["files"]

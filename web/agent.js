@@ -4,10 +4,10 @@
   const link = document.createElement('button');
   link.type = 'button';
   link.id = 'agent-open';
-  link.title = 'Agent · Review file actions with or without a model';
+  link.title = 'File actions · Review steps with or without a model';
   link.setAttribute('aria-label', link.title);
   link.setAttribute('aria-haspopup', 'dialog');
-  link.innerHTML = icon('magic') + '<span>Agent</span>';
+  link.innerHTML = icon('magic') + '<span>File actions</span>';
   document.querySelector('header .quick').before(link);
 
   // Decode the local PNG without a URL, a network request or a CSP exception.

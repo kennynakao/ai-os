@@ -4,17 +4,25 @@
 
 The disk image is for Apple silicon with macOS 26 or later. It contains the workspace, its Python interpreter, encryption library, fonts and local web assets. The app uses an AppKit window and WebKit. No terminal, Docker daemon or Linux virtual machine is needed to open it.
 
-1. [Download this branch](https://github.com/kennynakao/ai-os/archive/refs/heads/feature/macos-app.zip), unzip it and follow [Build from source](#build-from-source) to make a local disk image. If you already have the disk image, skip to step 2.
+1. [Download the Mac installer](https://github.com/kennynakao/ai-os/releases/download/v0.9.6/AI-OS-Mac-0.9.6-arm64.dmg). The [release page](https://github.com/kennynakao/ai-os/releases/tag/v0.9.6) includes a SHA-256 checksum.
 2. Open the image, drag **AI OS** into **Applications**, eject the disk and open the app. Keep an older companion launcher in its own folder if you have one.
 3. Grant Documents access if you want Agent files there. The first launch may take a minute. Import a text file and try **File search** immediately. For local chat, choose **Set up a model** and follow the two steps below.
 
 This preview has an ad-hoc signature. It lacks a Developer ID signature and Apple notarization. macOS can block a downloaded copy. Use the local build below in that case.
 
-Before replacing an older copy, quit it and back up both the **data** and **keys** folders listed below. Once you install a skill, older versions cannot read the updated workspace until you remove all skills in 0.9.4 or later.
+Before replacing an older copy, quit it and back up both the **data** and **keys** folders listed below. After you install a skill, 0.9.3 cannot read the workspace until you remove all skills using 0.9.4 or later.
+
+## Find your way around
+
+Use the sidebar button in a wide window to switch between labels and icons. Press **⌘K** to find a chat, file, action or model. Click **Skills** beside the model name to switch between regular chat, built-in modes and installed skills.
+
+If a request fails, **Try another model** appears when another chat model is available. Choose one to prepare an editable draft. Missing files stay marked until you remove them. Reattach any image. Nothing goes to another provider unless you send and approve a new request.
+
+If the personal workspace service stops unexpectedly, check **File → Review Recovered Drafts** for any text recovered from the window. Copy it before quitting. Recovery stays in memory and does not include attachments or images.
 
 ## Install a skill
 
-Select **Install a skill** on the home screen or in **Harnesses & skills**. Paste a public GitHub repository, skill folder, a file link ending in `SKILL.md`, or a raw GitHub link. Press **Preview**. For a collection, filter the list and choose an entry. Review the complete instructions and source, then select **Install skill**. No Git or GitHub login is required. Use **Paste text instead** for private instructions. Start with a heading such as `# Plain English` to give them a name.
+Select **Install a skill** on the home screen or in **Skills** beside the model picker. Paste a public GitHub repository, skill folder, a file link ending in `SKILL.md`, or a raw GitHub link. Press **Preview**. For a collection, filter the list and choose an entry. Review the complete instructions and source, then select **Install skill**. No Git or GitHub login is required. Use **Paste text instead** for private instructions. Start with a heading such as `# Plain English` to give them a name.
 
 Installing saves the reviewed copy to the encrypted workspace. **Use in chat** activates it for that draft. Check the name in the composer before sending. Choose **Direct** to stop using it, or **Manage skills → Details → Remove** to delete it. An updated upstream file requires a fresh preview. Identical contents share a single entry.
 
@@ -33,12 +41,12 @@ The private engine stores its models under `~/Library/Application Support/AI OS/
 
 - Highlight text in another app and press **Control–Option–A** with AI OS running. The [shortcut guide](../macos/SHORTCUT.md) explains Accessibility permission, alternative keys, the Services menu and how to turn it off. AI OS opens a review without sending anything.
 - Select the paperclip and **Read PDF or image text**. PDFKit reads selectable text. Vision runs on pages without selectable text and on PNG, JPEG and HEIC images. Check the preview before **Save & attach text**. Import workflows may run. Only extracted text goes into the workspace. Use a single file up to 50 MiB, 100 PDF pages and 250,000 UTF-8 bytes of extracted text. This feature is available in the personal Mac window.
-- For visual questions about a photo or diagram, select an installed model labelled **Vision**, then **Attach image**. One still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels goes to local Ollama for this turn. The original image is omitted from chat history. Auto and File search do not accept image input. The separate CLI options require cloud approval.
+- For visual questions, paste or drop a PNG or JPEG in the chat box, or use **Attach image**. Choose an installed model labelled **Vision** to keep it local. One still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels goes to local Ollama for this turn. The original image is omitted from chat history. Auto and File search do not accept image input. The separate CLI options require cloud approval.
 - Press **⌘K** for workspace search. For selected documents, use **File search**. A result marked **Partial match** may contain the terms on different lines. For example, `24 Wh` and `32 GB` do not establish a match for `24 GB`.
 
 ## Try verified file actions
 
-Open **Try file actions** on the home screen. **New folder** works in an empty Agent folder. To test copying, place a disposable `notes.txt` in the folder shown, click **Copy**, and review the draft. Propose the step, check both paths, then choose **Allow copy**. A completed verification shows the byte count and SHA-256 digest. If the destination exists, the copy stops. Changes to an existing source after a prior read can also block an edit. Canceling a later step keeps earlier approved work.
+Open **File actions** on the home screen. **New folder** works in an empty Agent folder. To test copying, place a disposable `notes.txt` in the folder shown, click **Copy**, and review the draft. Propose the step, check both paths, then choose **Allow copy**. A completed verification shows the byte count and SHA-256 digest. If the destination exists, the copy stops. Changes to an existing source after a prior read can also block an edit. Canceling a later step keeps earlier approved work.
 
 ## CLI reply speed
 
@@ -78,7 +86,7 @@ For the tested Apple silicon build, install Apple's command line tools and Homeb
 open dist/AI-OS.dmg
 ```
 
-The build uses the included compact artwork and macOS icon tools. For a full-resolution 1024-pixel render, run `python3 macos/art/render.py` first in a development environment with NumPy and Pillow.
+The build uses the included 1024-pixel artwork and macOS icon tools. To regenerate the artwork, run `python3 macos/art/render.py` first in a development environment with NumPy and Pillow.
 
 The build stages a clean standard library, copies its licenses and dependencies, rewrites local library references, checks encryption support and verifies the signature. It produces `dist/AI-OS.dmg` and `dist/AI-OS.zip`. The smoke test mounts the disk, copies it to a temporary directory and checks a separate workspace, selection review and Monitor. Pass `--container` to also start the persistent example. For development you can point `AIOS_PYTHON_RUNTIME` at a clean relocatable runtime or choose `AIOS_EXTERNAL_PYTHON=1` for a smaller build requiring Python on the destination.
 

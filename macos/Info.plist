@@ -10,7 +10,7 @@
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>AI OS</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.9.5</string>
+  <key>CFBundleShortVersionString</key><string>0.9.6</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -26,7 +26,7 @@
       </array>
     </dict>
   </array>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>

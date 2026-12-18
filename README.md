@@ -2,11 +2,21 @@
 
 <img src="macos/art/AIOS.png" width="112" alt="A luminous blue folded ring" align="right">
 
-**[Download the Mac project](https://github.com/kennynakao/ai-os/archive/refs/heads/feature/macos-app.zip)** · [Setup and troubleshooting](docs/mac-app.md) · [Stress tests](docs/stress-macos.md)
+**[Download AI OS for Mac 0.9.6](https://github.com/kennynakao/ai-os/releases/download/v0.9.6/AI-OS-Mac-0.9.6-arm64.dmg)** · [Release notes and checksum](https://github.com/kennynakao/ai-os/releases/tag/v0.9.6) · [Setup and troubleshooting](docs/mac-app.md)
 
-Unzip the project and open **macos/Build AI OS.command** with the [build prerequisites](docs/mac-app.md#build-from-source) installed. Drag **AI OS** into **Applications** from the disk image it creates. The bundled build targets macOS 26 or later. It runs in a native window with its own Python and OpenSSL. The build is locally signed and has no Apple notarization. If macOS blocks it, [build from source](docs/mac-app.md#build-from-source).
+For Apple silicon with macOS 26 or later. Open the DMG, drag **AI OS** to **Applications**, eject the disk and open AI OS. If you're upgrading, [back up your workspace and matching key](docs/vault.md#before-upgrading) first.
+
+This preview bundles Python and OpenSSL. It is locally signed and has no Apple notarization. If macOS blocks the download, [build from source](docs/mac-app.md#build-from-source).
 
 Try **File → Open Example Container** (⌘2) with Docker Desktop, then press **⌘K** and search for **Aster**. Return to your own workspace with **⌘1**. Docker is optional for the main app.
+
+## New in 0.9.6
+
+- The sidebar shows labels in wide windows. Collapse it to keep more room for chat. **Skills** is beside the model picker.
+- **Try another model** restores a failed question as a draft. Review it before sending. Switching never uses a second account automatically.
+- Paste or drop a screenshot into chat, then pick a compatible model. An image goes to the model only when you send the message and approve any cloud request.
+- CLI errors appear sooner. Chat keeps the final answer separate from progress messages.
+- Interrupted Ollama downloads can recover from a rejected resume. Search finds relevant passages in long documents even with a writing skill selected.
 
 ## New in 0.9.5
 
@@ -19,7 +29,7 @@ The chat shows time since approval and the current stage. With streaming enabled
 - **Install a skill** on the home screen accepts a public GitHub repository, folder, or `SKILL.md` link. Choose a skill, review the text, then click **Install skill**. You can also paste instructions offline. **Use in chat** selects the skill. Choose **Direct** to stop using it.
 - **Set up a model** opens guided Ollama setup. You can pause the engine download, review the model size, and return to your draft.
 - Press **Control–Option–A** to ask about a selection. Use the paperclip to extract text from PDFs and images on your Mac, or choose an installed **Vision** model for image questions.
-- **Try file actions** opens five editable examples. Copies and moves show the verified byte count and SHA-256 digest after the files match.
+- **File actions** opens five editable examples. Copies and moves show the verified byte count and SHA-256 digest after the files match.
 - Search now finds partial words, Japanese substrings and numbers inside units. Weaker matches are labelled **Partial match**.
 
 See the [Mac guide](docs/mac-app.md#install-a-skill) for permissions, limits and privacy.
@@ -30,9 +40,9 @@ AI OS is a Linux desktop preview with local AI chat, an installed-model picker, 
 
 **[Older Mac VM preview](https://github.com/kennynakao/ai-os/releases/tag/v0.5.1)** · [Pi image 0.2](https://github.com/kennynakao/ai-os/releases/tag/v0.2.0) · [Small devices and benchmarks](docs/efficiency.md) · [Virtual desktop](docs/desktop.md) · [Laptop companion](docs/companion.md) · [Flash a Pi](docs/raspberry-pi.md) · [Local models](docs/ollama.md)
 
-## Upgrading to 0.9.5
+## Upgrading to 0.9.6
 
-Quit AI OS and [back up your workspace and matching key](docs/vault.md#before-upgrading) before replacing the app. Existing 0.9.3 and 0.9.4 workspaces open in 0.9.5. The first saved skill adds an encrypted table that 0.9.3 cannot read. For a rollback, use your separate backup or remove all skills in the new version before switching back. Your chats survive skill removal.
+Quit AI OS and [back up your workspace and matching key](docs/vault.md#before-upgrading) before replacing the app. Workspaces from 0.9.3 through 0.9.5 open in 0.9.6. The first saved skill adds an encrypted table that 0.9.3 cannot read. For a rollback, use your separate backup or remove all skills in the new version before switching back. Your chats survive skill removal.
 
 ### Previous releases
 

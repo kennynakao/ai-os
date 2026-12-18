@@ -41,8 +41,10 @@ function highlightText(text, query) {
   const pattern = new RegExp('(' + terms.join('|') + ')', 'iu');
   return text.split(pattern).map((part, i) => i % 2 ? '<mark>' + e(part) + '</mark>' : e(part)).join('');
 }
+// Match Python str.splitlines() in both file viewers.
+const sourceLineBreak = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/;
 function linePreview(text, line) {
-  const lines = text.split(/\r\n?|\n/);
+  const lines = text.split(sourceLineBreak);
   if (line < 1 || line > lines.length) return e(text);
   const i = line - 1;
   lines[i] = '<mark id="hit-line" title="Line ' + Number(line) + '">' + e(lines[i]) + '</mark>';
@@ -93,6 +95,7 @@ function recipeHarness(key, count) {
 
 const currentSources = () => attached.map(id => state.files.find(file => file.id === id)).filter(Boolean);
 function contextActions() {
+  if (draftImage || currentSources().length !== attached.length) return '';
   const choices = recipeOrder(currentSources(), $('prompt').value);
   return choices.slice(0, 2).map(key =>
     btn('quick-actions', key, icon(recipes[key][0]) + recipes[key][1], 'chip')).join('') +
@@ -100,7 +103,11 @@ function contextActions() {
 }
 function draftActions(key) {
   if (importing) return toast('Wait for the file import to finish.');
-  showActions(currentSources(), $('prompt').value, key, false);
+  if (draftImage) return toast('Quick actions use text. Remove the image first, or ask about it in chat.');
+  const files = currentSources();
+  if (files.length !== attached.length) return toast('Remove missing files before using Quick actions.');
+  if (ops.has(chat)) return toast('Check the pending message before editing your draft.');
+  showActions(files, $('prompt').value, key, false);
 }
 function fileActions(id) {
   const file = state.files.find(f => f.id === id);
@@ -427,7 +434,7 @@ async function checkSources(id) {
     try {
       const source = await api('file/' + files[chooser.value].id);
       if (ticket !== token || !list.isConnected) return;
-      lines = source.file.content.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/);
+      lines = source.file.content.split(sourceLineBreak);
       if (!lines[lines.length-1]) lines.pop();
       filter.disabled = false;
       draw(0);

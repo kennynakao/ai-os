@@ -47,6 +47,7 @@ class BrowserTests(unittest.TestCase):
             os.close(tx)
             cmd = start.call_args.args[0]
             self.assertIn("--remote-debugging-pipe", cmd)
+            self.assertEqual("--use-mock-keychain" in cmd, browser.sys.platform == "darwin")
             self.assertIn("--user-data-dir=/synthetic", cmd)
             self.assertNotIn("--no-sandbox", cmd)
             self.assertNotIn("PROVIDER_SECRET", start.call_args.kwargs["env"])

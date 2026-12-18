@@ -62,6 +62,10 @@ assert.equal(box.highlightText('a <script> [x]','[x]'), 'a &lt;script&gt; <mark>
 assert.equal(box.highlightText('$1.00 *? ^','$1.00 *? ^'),'<mark>$1.00</mark> <mark>*?</mark> <mark>^</mark>');
 assert.equal(box.linePreview('one\r\n<b>\rthree',2),
   'one\n<mark id="hit-line" title="Line 2">&lt;b&gt;</mark>\nthree');
+for (const separator of ['\r\n','\r','\n','\v','\f','\x1c','\x1d','\x1e','\x85','\u2028','\u2029']) {
+  assert.equal(box.linePreview('First' + separator + 'Second\nThird', 3),
+    'First\nSecond\n<mark id="hit-line" title="Line 3">Third</mark>');
+}
 assert.equal(box.linePreview('<img>',100), '&lt;img&gt;');
 assert(box.recipeOrder([],'').includes('diagnose'));
 assert(box.sourceRows(['x'.repeat(250000)], 'x', 0).html.length < 260000);

@@ -5,6 +5,10 @@ rows first, keeping only enough excerpts to fill each rank. No second copy
 or token index survives a query, even on SQLite builds without FTS5.
 """
 
+import re
+
+# Same line boundaries as str.splitlines() and the source viewer.
+LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 LIMIT = 12
 WIDTH = 180
 
@@ -70,8 +74,7 @@ def _candidates(rows, fields, phrase, terms):
             result["partial"] = True
         if field == "file":
             result["title"] = row["name"]
-            result["line"] = (1 + text.count("\n", 0, start) + text.count("\r", 0, start)
-                              - text.count("\r\n", 0, start))
+            result["line"] = 1 + sum(1 for _ in LINE_BREAK.finditer(text, 0, start))
         buckets[rank].append((rank, row["created"], result))
         if len(buckets[2]) == LIMIT:
             break

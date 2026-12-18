@@ -1,6 +1,7 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const icons = {
+  sidebar: 'M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1ZM9 4v16',
   workflow: 'M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 5h9a3.5 3.5 0 0 1 0 7H6a3.5 3.5 0 0 0 0 7h9',
   play: 'M6 4v16l14-8Z',
   globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 5-6 15 0 20 6-5 6-15 0-20Z',
@@ -71,7 +72,7 @@ const status = (j) =>
   `<span class="tag ${e(j.status)}">${e({ approval: 'Review', done: 'Complete' }[j.status] || j.status)}</span>`;
 const names = {
   chat: 'Chat',
-  library: 'Models & harnesses',
+  library: 'Models & skills',
   activity: 'Activity',
   workflows: 'Workflows',
   data: 'Data map',
@@ -244,9 +245,20 @@ still.addEventListener('change', animateRing);
 noRoom.addEventListener('change', animateRing);
 const art = '<button type="button" id="torus" class="torus" aria-label="Ring animation"></button>';
 function startScreen() {
-  return `<div class="hero">${art}<h1>How can I help?</h1>${!state.inventory.models.length && !(state.prefs.cloud === 'ask' && state.inventory.cloud.length) ? '<p>Add a local model or search a text file.</p>' : ''}
-    <div class="buttons home-tools">${btn('open-agent','','Try file actions','chip')}${btn('skill-add','','Install a skill','chip')}</div></div>`;
+  const ready = state.inventory.models.length || (state.prefs.cloud === 'ask' && state.inventory.cloud.length);
+  const hint = ready ? '' : '<p>Set up a model for chat, or search a file right away.</p>';
+  return `<div class="hero">${art}<h1>How can I help?</h1>${hint}</div>`;
 }
+function sidebarLabels(show) {
+  $('layout').classList.toggle('icons-only', !show);
+  const toggle = $('side-toggle');
+  toggle.setAttribute('aria-expanded', String(show));
+  toggle.title = show ? 'Collapse sidebar' : 'Expand sidebar';
+  toggle.setAttribute('aria-label', toggle.title);
+}
+let showLabels = true;
+try { showLabels = localStorage.getItem('aios-sidebar') !== 'icons'; } catch {}
+sidebarLabels(showLabels);
 const rail = $('side');
 const historyButton = rail.querySelector('[data-act="history"]');
 let expanded = false;
@@ -286,9 +298,16 @@ let historyKey = '';
 function sidebar() {
   const jobs = state.jobs.filter(active),
     online = state.inventory.online;
+  const count = state.inventory.models.length;
+  const device = $('device-info');
+  const setup = !count && view !== 'library';
+  device.dataset.id = setup ? 'library' : 'host';
+  device.title = setup ? 'Set up a local model' : 'Environment details';
+  device.setAttribute('aria-label', device.title);
+  device.classList.toggle('setup', setup);
   $('host').textContent = hostName();
-  $('runtime').textContent = online
-    ? state.inventory.models.length + ' local model' + (state.inventory.models.length === 1 ? '' : 's')
+  $('runtime').textContent = setup ? 'Set up local AI' : online
+    ? count + ' local model' + (count === 1 ? '' : 's')
     : 'Ollama offline';
   $('lamp').classList.toggle('muted', !online);
   $('activity').classList.toggle('busy', !!jobs.length);
@@ -373,9 +392,9 @@ function harnessCards() {
 function showHarnesses() {
   const explanation =
     model === 'search'
-      ? 'File search works with Direct only. Pick a chat model to use other harnesses.'
-      : 'Choose how to handle your message. Each row shows the skills used in order.';
-  modal('Harnesses & skills', (typeof skillEntry === 'function' ? skillEntry() : '') + `<small>${e(explanation)}</small>${harnessCards()}`);
+      ? 'File search works with Direct only. Pick a chat model to use skills.'
+      : 'Choose Direct for regular chat, or pick a skill for this conversation.';
+  modal('Skills & modes', (typeof skillEntry === 'function' ? skillEntry() : '') + `<small>${e(explanation)}</small>${harnessCards()}`);
 }
 function pickHarness(id) {
   if (!harnesses().some((h) => h.id === id)) return;
@@ -392,9 +411,9 @@ function pickHarness(id) {
 function syncHarness() {
   const item = currentHarness(),
     hint = harnessHint(item);
-  $('harness-name').textContent = item.name;
-  $('harness').title = 'Harnesses & skills · ' + item.name;
-  $('harness').setAttribute('aria-label', 'Select harness · ' + item.name);
+  $('harness-name').textContent = item.id === 'direct' ? 'Skills' : item.name;
+  $('harness').title = 'Skills & modes · ' + item.name;
+  $('harness').setAttribute('aria-label', 'Choose a skill · ' + item.name);
   if ($('harness-note').dataset.hint === hint) return !!hint;
   $('harness-note').dataset.hint = hint;
   $('harness-note').textContent = hint;
@@ -409,9 +428,11 @@ const attachedNames = new Map();
 function compose() {
   // Keep IDs whose source was deleted elsewhere. Only Remove detaches them.
 
-  $('modelname').textContent = display(model);
-  $('models').title = 'Choose a model · ' + display(model);
-  $('models').setAttribute('aria-label', 'Select model · ' + display(model));
+  const autoCloud = model === 'auto' && !state.inventory.models.length && state.prefs.cloud === 'ask'
+    ? state.inventory.cloud.find(cloudProvider) : null;
+  $('modelname').textContent = autoCloud ? 'Auto · ' + display(autoCloud) : display(model);
+  $('models').title = 'Choose a model · ' + $('modelname').textContent;
+  $('models').setAttribute('aria-label', 'Select model · ' + $('modelname').textContent);
   $('prompt').placeholder = promptHint();
   $('permission').innerHTML =
     state.prefs.cloud === 'off' ? icon('lock') + 'Local only' : icon('cloud') + 'Ask before cloud';
@@ -431,7 +452,8 @@ function compose() {
         'chip missing', 'Remove unavailable file ' + name);
     })
     .join('') + (draftImage ? btn('detach-image', '', icon('file') +
-      '<span class="cut">' + e(draftImage.name) + '</span> · Image' + icon('x'), 'chip', 'Remove image') : '');
+      '<span class="cut">' + e(draftImage.name) + '</span>' + (draftImage.missing ? ' · Missing' : ' · Image') +
+      icon('x'), draftImage.missing ? 'chip missing' : 'chip', 'Remove image') : '');
   updateComposer();
 }
 const monitorButton = () => btn('monitor', '', icon('gauge') + 'Device Monitor', 'border');
@@ -482,7 +504,7 @@ function library() {
         section('Ollama library') +
         `<form class="line" id="custom"><input type="text" placeholder="Model name, e.g. qwen3:0.6b" required maxlength="100" aria-label="Ollama model name"><button class="primary">Download</button></form><p class="dim">Downloads contact the model registry. ${fmt(state.host.free)} free on the workspace disk.</p>`
       : '') +
-    section('Harnesses & skills') +
+    section('Skills & modes') +
     (typeof skillEntry === 'function' ? skillEntry() : '') +
     '<small>Select a workflow to use it in chat.</small>' +
     harnessCards()
@@ -799,6 +821,13 @@ async function approve(id) {
     return false;
   }
   const digest = granted.quick && $('quick-reply')?.checked ? granted.quick : granted.digest;
+  const send = $('inside').querySelector('[data-act="approve"]');
+  if (send) {
+    send.disabled = true;
+    send.textContent = 'Sending…';
+  }
+  const quick = $('quick-reply');
+  if (quick) quick.disabled = true;
   try {
     await api('approve', { id, digest });
   } catch (error) {
@@ -913,9 +942,11 @@ function canAttachImage() {
   return !['auto', 'search', 'offline'].includes(model) && !cloudProvider(model) &&
     state.inventory.models.some(item => item.name === model && localVision(item));
 }
-async function attachImage(file) {
+// Dropping or pasting a screenshot only stages a draft. A compatible model
+// must be explicitly selected before sending, even if Auto could route chat.
+async function attachImage(file, allowUnselected = false) {
   if (!file || importing || locked) return;
-  if (!canAttachImage())
+  if (!allowUnselected && !canAttachImage())
     throw Error('Choose a local vision model, Claude Code CLI or Codex CLI for images.');
   if (!file.size || file.size > 4 * 1024 * 1024 || !['image/png', 'image/jpeg'].includes(file.type))
     throw Error('Choose a PNG or JPEG up to 4 MiB.');
@@ -930,9 +961,9 @@ async function attachImage(file) {
       reader.readAsDataURL(file);
     });
     if (ticket !== navigation || sources !== attached || prior !== draftImage || model !== selected ||
-        view !== 'chat' || !canAttachImage())
+        view !== 'chat' || (!allowUnselected && !canAttachImage()))
       throw Error('Draft changed. Attach the image again.');
-    draftImage = {name: file.name, data};
+    draftImage = {name: file.name || 'Pasted image', data};
     saveDraft();
   } finally {
     importing = false;
@@ -945,11 +976,13 @@ function imageAttachmentChoice() {
     ? 'Review the image before sending.'
     : 'Sent to local Ollama with this message only. The image is not saved in chat.';
   return btn('pick-image', '', icon('plus') + (draftImage ? 'Replace image' : 'Attach image'), 'border') +
-    '<p>One still PNG or JPEG up to 4 MiB and 4096 × 4096 pixels. ' + destination + '</p>';
+    '<p>Paste, drop or choose one PNG or JPEG up to 4 MiB and 4096 × 4096 pixels. ' + destination + '</p>';
 }
 function choose() {
   const native = typeof nativeAttachmentChoice === 'function' ? nativeAttachmentChoice() : '';
-  const image = imageAttachmentChoice();
+  const image = imageAttachmentChoice() || (availableImageModels().length
+    ? btn('pick-image', '', icon('plus') + (draftImage ? 'Replace image' : 'Attach image'), 'border') +
+      '<p>Choose a vision model or a signed-in CLI before sending. You can also paste or drop an image.</p>' : '');
   if (image || native) {
     return modal('Attach to this message', image + native +
       (attached.length < 4 ? btn('text-files', '', icon('file') + 'Attach text files', 'border') : ''));
@@ -1016,7 +1049,15 @@ async function action(a, id) {
   if (a === 'check-sources') return checkSources(id);
   if (a === 'save-answer') return saveAnswer(id);
   if (a === 'match') return openMatch(id);
+  if (a === 'side-toggle') {
+    showLabels = !showLabels;
+    sidebarLabels(showLabels);
+    try { localStorage.setItem('aios-sidebar', showLabels ? 'labels' : 'icons'); } catch {}
+    return;
+  }
   if (a === 'models') return showModels();
+  if (a === 'switch-model') return switchModel(id);
+  if (a === 'recover-with') return recoverWith(id);
   if (a === 'manage-chat') return manageChat(id);
   if (a === 'pin-chat') {
     const item = conversations().find((c) => c.id === id);
@@ -1123,11 +1164,18 @@ async function action(a, id) {
     return;
   }
   if (a === 'stop' || a === 'approve') {
-    if (a === 'approve') {
-      if (!(await approve(id))) return;
-    } else await api(a, { id });
-    close();
-    await refresh();
+    const version = dialogVersion;
+    try {
+      if (a === 'approve') {
+        if (!(await approve(id))) return;
+      } else await api(a, { id });
+      if (dialogVersion === version) close();
+      await refresh();
+    } catch (err) {
+      // A slow receipt for a previous dialog cannot dismiss a newer review.
+      if (dialogVersion !== version) return toast(err.message || 'Check Activity for this request.');
+      throw err;
+    }
     return;
   }
   if (a === 'check-status') return deliver(chat, true);
@@ -1212,7 +1260,7 @@ document.addEventListener('change', async (ev) => {
     if (id === 'image-picker') {
       const file = ev.target.files[0];
       ev.target.value = '';
-      await attachImage(file);
+      await attachImage(file, true);
     }
     if (id === 'picker') {
       const files = Array.from(ev.target.files);
@@ -1240,7 +1288,7 @@ document.addEventListener('change', async (ev) => {
   }
 });
 function matchesOperation(body, draft) {
-  return draft && draft.text.trim() === body.prompt && draft.model === body.model &&
+  return draft && !draft.image?.missing && draft.text.trim() === body.prompt && draft.model === body.model &&
     draft.image?.data === body.image && draft.harness === body.harness && JSON.stringify(draft.files) === JSON.stringify(body.files);
 }
 function currentDraft() {
@@ -1341,7 +1389,7 @@ async function deliver(key, checkOnly = false) {
 $('ask').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const prompt = $('prompt').value.trim();
-  if (!prompt || locked || importing || $('send').disabled || turns.some(active) || syncHarness()) return;
+  if (!prompt || locked || importing || draftImage?.missing || $('send').disabled || turns.some(active) || syncHarness()) return;
   if (!transcriptReady() || ops.has(chat)) return;
   // An existing chat is sent against the latest turn on screen, so the server can
   // refuse a message written without seeing a newer reply. No valid turn, no send.

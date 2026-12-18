@@ -27,7 +27,7 @@ function rescueDraft(id) {
     ? { text: $('prompt').value, files: [...attached], image: draftImage, model, harness }
     : draftCache.get(id);
   draftCache.delete(id);
-  const text = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
+  const text = typeof value?.text === 'string' ? [...value.text].slice(0, 6000).join('') : '';
   const files = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
   if (!text.trim() && !files.length && !value?.image) return;
   // Never ask to replace: a declined prompt used to lose one of the drafts.
@@ -89,7 +89,7 @@ async function recoverDraft(choice) {
 }
 function restoreDraft(id) {
   const value = draftCache.get(id);
-  $('prompt').value = typeof value?.text === 'string' ? value.text.slice(0, 6000) : '';
+  $('prompt').value = typeof value?.text === 'string' ? [...value.text].slice(0, 6000).join('') : '';
   draftImage = value?.image || null;
   attached = Array.isArray(value?.files) ? value.files.slice(0, 4) : [];
   model = typeof value?.model === 'string' ? permittedSelection(value.model) : 'auto';
@@ -186,7 +186,7 @@ async function updateChat(id, change) {
   await refresh();
 }
 const quickViews = [
-  ['chat','Chat','chat'], ['library','Models & harnesses','library'], ['activity','Activity','pulse'],
+  ['chat','Chat','chat'], ['library','Models & skills','library'], ['activity','Activity','pulse'],
   ['workflows','Workflows','workflow'], ['data','Data map','data'], ['settings','Settings','settings'], ['host','Environment','computer'],
 ];
 const platformKey = /mac|iphone|ipad/i.test(navigator.platform) ? '⌘' : 'Ctrl';
@@ -201,15 +201,16 @@ function quickSearch() {
 function quickResults(query) {
   const groups = [
     ['Actions', [['new','','New chat','plus'],
+      ['open-agent','','File actions','folder','agent copy move rename verify'],
       ['quick-actions','','Quick actions','magic','summarize explain rewrite next steps notes code debug'],
       ['wf-draft','','Describe a workflow','magic','hooks automate desktop browser open apps'],
-      ['skill-add','','Install a skill from GitHub','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a harness','harness'],
+      ['skill-add','','Install a skill from GitHub','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a skill or mode','harness','harness direct'],
       ['monitor','','Device Monitor','gauge','speed tokens tps thermal temperature memory ram performance display']]],
     ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph])],
     ['Chats', conversations().map(({id,title,pinned}) => ['chat',id,title,pinned ? 'pin':'chat'])],
     ['Files', state.files.map(({id,name}) => ['file',id,name,'file'])],
     ['Installed models', state.inventory.models.map(({name}) => ['use',name,name,'layers'])],
-    ['Harnesses', harnesses().map((h) => ['use-harness',h.id,h.name,'harness',h.skills.join(' ')])],
+    ['Skills & modes', harnesses().map((h) => ['use-harness',h.id,h.name,'harness',h.skills.join(' ')])],
   ];
   const found = groups.map(([group,items]) => {
     const results = items.filter(([, , label, , keywords]) => matches(label + ' ' + (keywords || ''),query));
@@ -235,6 +236,12 @@ function moveResult(ev) {
   target.classList.add('current');
   target.scrollIntoView({block:'nearest'});
 }
+function availableImageModels() {
+  return [
+    ...state.inventory.models.filter(localVision).map(m => m.name),
+    ...cliProviders.filter(cloudAvailable),
+  ];
+}
 function showModels() {
   const inv = state.inventory;
   const choices = (id, title, description, glyph) =>
@@ -246,6 +253,16 @@ function showModels() {
     const hint = cli ? (id === 'codex-cli' ? 'CLI sign-in · Quick reply for short chats' : 'CLI sign-in · Supports streaming') : 'Separate API billing';
     return choices(id, display(id), [state.cloud_models[id], hint].filter(Boolean).join(' · '), cli ? 'code' : 'cloud');
   };
+  if (draftImage) {
+    const options = inv.models.filter(localVision).map(m => choices(m.name, m.name, 'On this device · Vision', 'layers'));
+    if (permitted) options.push(...inv.cloud.filter(id => cliProviders.includes(id)).map(cloudChoice));
+    modal('Choose an image model', '<p>Remove the image to see text-only models.</p>' +
+      (options.length ? '<div class="choices">' + options.join('') + '</div>' :
+        '<p>No image model is available. Set up a vision model or enable a signed-in CLI.</p>') +
+      '<div class="buttons">' + btn('tab','library',icon('library')+'Manage models','border') +
+      btn('tab','settings',icon('settings')+'Cloud settings','chip') + '</div>');
+    return;
+  }
   const suggestion = inv.models.find((item) => item.name === state.compute?.recommended);
   const auto = suggestion ? 'Prefers ' + suggestion.name + ' on this device.' : 'Uses an available model or searches attached files.';
   modal('Choose a model', `<div class="choices">
@@ -294,7 +311,7 @@ function updateComposer() {
   const overflow = model === 'auto' && cloud.length > 0 && size > 8000;
   const footer = $('extras');
   let html = '';
-  const imageBlocked = draftImage && !canAttachImage();
+  const imageBlocked = draftImage && (draftImage.missing || !canAttachImage());
   if (imageBlocked || gone || (hold && !overflow)) $('send').disabled = true;
   // Never send while the screen shows another chat, or while an earlier send is unconfirmed.
   const unsure = ops.get(chat);
@@ -321,8 +338,10 @@ function updateComposer() {
   }
   if ((unsure && !locked) || task) {
     // Status controls already explain why Send is off.
+  } else if (draftImage?.missing && canAttachImage()) {
+    html = '<small>Reattach the image or remove it to send just the text.</small>' + btn('pick-image','','Reattach image','border');
   } else if (imageBlocked) {
-    html = '<small>Remove the image or choose a local vision model, Claude Code CLI or Codex CLI.</small>' + btn('models','','Choose model','border');
+    html = '<small>Choose a local vision model or a CLI for this image.</small>' + btn('models','','Choose model','border');
   } else if (gone) {
     html = '<small class="missing">' + (gone === 1 ? 'An attached file was' : gone + ' attached files were') +
       ' deleted. Remove ' + (gone === 1 ? 'it' : 'them') + ' to send.</small>';
@@ -333,16 +352,21 @@ function updateComposer() {
       (model === 'auto' && cloud.length ? ' Auto uses cloud only above 8,000 characters.' : '') +
       '</small>' + btn('tab','settings','Check limits','chip') + btn('models','','Change model','chip');
   } else if (noRoute) {
-    html = btn('tab','library',icon('library')+'Set up a model','border') + btn('use','search',icon('search')+'Search a file','chip');
+    html = btn('tab','library',icon('library')+'Set up a model','primary chip') +
+      btn('use','search',icon('search')+'Search a file','chip') +
+      (state.inventory.cloud.length ? btn('tab','settings',icon('cloud')+'Cloud settings','chip') : '') +
+      btn('open-agent','',icon('folder')+'File actions','chip') + btn('skill-add','',icon('plus')+'Install a skill','chip');
   } else if (needs) {
-    html = btn('harnesses','',icon('harness') + 'Change harness','chip');
+    html = btn('harnesses','',icon('harness') + 'Change skill','chip');
   } else if (noModel || model === 'search') {
     html = '<small>File search finds matching text on this device.</small>';
+  } else if (draftImage) {
+    html = '<small>This image is for this message only. It will not be saved in chat.</small>';
   } else if (harness === 'direct' && (attached.length || $('prompt').value.trim())) {
     html = contextActions();
   } else if (!chat && harness === 'direct') {
-    html = btn('start-harness','research',icon('search')+'Research files','chip') +
-      btn('start-harness','compare',icon('compare')+'Compare files','chip') +
+    html = btn('open-agent','',icon('folder')+'File actions','chip') +
+      btn('skill-add','',icon('plus')+'Install a skill','chip') +
       btn('quick-actions','',icon('magic')+'Quick actions','chip');
   } else if (!orphan) {
     html = '<small>Enter to send · Shift + Enter for a new line</small>';
@@ -383,15 +407,16 @@ function transcript() {
           (['stopped', 'failed'].includes(turn.status)
             ? `<p class="notice">Incomplete response. ${e(turn.reason || '')}</p>` : '')
         : pending
-          ? `<div class="waiting" id="response-${e(turn.id)}"><span class="dot"></span><span id="waiting-${e(turn.id)}">${e(waitLabel(turn))}</span></div>`
+          ? `<div class="waiting" id="response-${e(turn.id)}"><span class="dot"></span><span role="status" id="waiting-${e(turn.id)}">${e(waitLabel(turn))}</span></div>`
           : `<p>${e(turn.status === 'interrupted' ? 'Interrupted at restart.' : turn.reason)}</p>`;
     return `<article class="turn" id="turn-${e(turn.id)}"><div class="user">${e(turn.question)}</div>
       ${files ? '<div class="buttons sources">' + files + '</div>' : ''}
       <div class="by"><img width="22" height="22" src="/icon.svg" alt="">${e(display(turn.model))}
-        ${mode && !['offline','search'].includes(turn.model) ? '<small>· ' + e(mode.name) + '</small>' : ''}
+        ${mode && mode.id !== 'direct' && !['offline','search'].includes(turn.model) ? '<small>· ' + e(mode.name) + '</small>' : ''}
         ${turn.status !== 'done' ? status(turn) : ''}</div>
       ${content}
       <div class="buttons reply-actions">
+        ${canSwitch(turn) ? btn('switch-model',turn.id,icon('layers')+'Try another model','recovery') : ''}
         ${canContinue(turn) ? btn('continue',turn.id,icon('play')+'Continue','fine','Draft a local follow-up in Direct') : ''}
         ${turn.answer && !pending ? btn('copy',turn.id,icon('copy')+'Copy','fine') : ''}
         ${turn.answer && !pending && files ? btn('check-sources',turn.id,icon('compare')+'Check sources','fine') : ''}
@@ -402,7 +427,50 @@ function transcript() {
   }).join('');
   return `<div class="thread">${rows}</div>`;
 }
-async function replyAction(action, id) {
+// A provider failure is never permission to try a different account.
+// Bind the picker to this chat and prepare an editable draft only on selection.
+let recoveryPicker;
+const chatModels = () => [
+  ...state.inventory.models.map(m => m.name),
+  ...(state.prefs.cloud === 'ask' ? state.inventory.cloud.filter(cloudProvider) : []),
+];
+const hadImage = turn => turn.events?.some(event => event.action === 'image');
+const alternatives = turn => (hadImage(turn) ? availableImageModels() : chatModels()).filter(id => id !== turn.model);
+const canSwitch = turn => ['failed','interrupted'].includes(turn.status) &&
+  !turns.some(active) && alternatives(turn).length > 0;
+function switchModel(id) {
+  const turn = turns.find(item => item.id === id);
+  if (!turn || !canSwitch(turn) || !transcriptReady() || ops.has(chat) || importing || view !== 'chat') return;
+  const options = alternatives(turn);
+  const image = hadImage(turn);
+  const rows = options.map(name => {
+    const cli = cliProviders.includes(name);
+    const detail = cli ? 'CLI sign-in · Review before sending' :
+      cloudProvider(name) ? 'Separate API billing · Review before sending' : 'On this device';
+    return btn('recover-with', name, icon(cli ? 'code' : cloudProvider(name) ? 'cloud' : 'layers') +
+      '<div class="wrap"><strong>' + e(display(name)) + '</strong><small>' + detail + '</small></div>' +
+      icon('chevron'), 'row');
+  });
+  modal('Try another model', '<p>Choose where to retry. You can edit your message before sending.</p>' +
+    (image ? '<p class="notice">Attach the original image again. AI OS did not save it.</p>' : '') +
+    '<div class="choices">' + rows.join('') + '</div>');
+  recoveryPicker = {dialogVersion, chat, id, options};
+}
+
+function recoverWith(name) {
+  const picker = recoveryPicker;
+  if (!picker || picker.dialogVersion !== dialogVersion || !$('modal').open) return;
+  recoveryPicker = null;
+  close();
+  const turn = turns.find(item => item.id === picker.id);
+  if (view !== 'chat' || picker.chat !== chat || !transcriptReady() || ops.has(chat) || importing ||
+      !turn || !canSwitch(turn) || !picker.options.includes(name) || !alternatives(turn).includes(name)) {
+    return toast('The chat or model list changed. Choose a model again.');
+  }
+  return replyAction('recover', picker.id, name);
+}
+
+async function replyAction(action, id, targetModel) {
   const turn = turns.find((item) => item.id === id);
   if (!turn) return;
   if (action === 'copy') {
@@ -415,6 +483,7 @@ async function replyAction(action, id) {
     }
     return;
   }
+  if (importing || ops.has(chat) || !transcriptReady()) return toast('Finish the pending request before changing this draft.');
   if (($('prompt').value.trim() || attached.length || draftImage) && !confirm('Replace the current draft and its attachments?')) return;
   if (action === 'continue') {
     if (!canContinue(turn) || !transcriptReady() || importing || ops.has(chat)) return;
@@ -429,8 +498,7 @@ async function replyAction(action, id) {
     $('prompt').focus();
     return;
   }
-  draftImage = null;
-  if (turn.events?.some(event => event.action === 'image')) toast('The original image was not saved. Attach it again.');
+  draftImage = hadImage(turn) ? {name: 'Original image', missing: true} : null;
   $('prompt').value = turn.question;
   // Keep every original source, including deleted ones, so Send stays disabled
   // until the user deliberately removes them.
@@ -441,7 +509,8 @@ async function replyAction(action, id) {
     if (name && !attachedNames.has(event.asset)) attachedNames.set(event.asset, name);
   }
   harness = turn.harness || 'direct';
-  if (turn.model === 'search') model = 'search';
+  if (action === 'recover') model = targetModel;
+  else if (turn.model === 'search') model = 'search';
   else if (model === 'search') model = 'auto';
   compose();
   saveDraft();
@@ -449,6 +518,20 @@ async function replyAction(action, id) {
   $('prompt').focus();
   if (attached.some((id) => !state.files.some((f) => f.id === id)))
     toast('Some original files were deleted. Remove them to send.');
+}
+
+async function importDrop(files) {
+  if (files.some(file => file.type.startsWith('image/'))) {
+    if (files.length !== 1) throw Error('Drop one image at a time, separately from text files.');
+    if (draftImage && !draftImage.missing && !confirm('Replace the image in this draft?')) return;
+    await attachImage(files[0], true);
+    return;
+  }
+  if (files.some(file => file.type === 'application/pdf' || /\.pdf$/i.test(file.name)))
+    throw Error(typeof nativeAttachmentChoice === 'function' && nativeAttachmentChoice()
+      ? 'Use the paperclip and choose Read PDF or image text to review this PDF on your Mac.'
+      : 'Use the personal Mac app to read PDFs, or attach a text file.');
+  return upload(files, true);
 }
 
 function initWorkspace() {
@@ -482,7 +565,15 @@ function initWorkspace() {
     updateChat(ev.target.dataset.id, {title: $('rename').value.trim()}).catch(fail);
   });
 
-  const acceptDrop = () => state && view === 'chat' && !$('modal').open && !locked && $('history').hidden;
+  const acceptDrop = () => state && view === 'chat' && !$('modal').open && !locked && !importing && $('history').hidden;
+  $('prompt').addEventListener('paste', ev => {
+    const files = Array.from(ev.clipboardData?.files || []);
+    if (!files.some(file => file.type.startsWith('image/'))) return;
+    // Text copied from a web page can include an incidental image.
+    if (ev.clipboardData.getData('text/plain')) return;
+    ev.preventDefault();
+    if (acceptDrop()) importDrop(files).catch(fail);
+  });
   const clear = () => $('drop').hidden = true;
   document.addEventListener('dragover', (ev) => {
     if (!ev.dataTransfer.types.includes('Files')) return;
@@ -498,7 +589,7 @@ function initWorkspace() {
     clear();
     if (!ev.dataTransfer.types.includes('Files')) return;
     ev.preventDefault();
-    if (acceptDrop()) upload(Array.from(ev.dataTransfer.files), true).catch(fail);
+    if (acceptDrop()) importDrop(Array.from(ev.dataTransfer.files)).catch(fail);
   });
 }
 

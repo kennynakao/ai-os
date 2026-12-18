@@ -13,4 +13,4 @@ if ! command -v brew >/dev/null || ! test -d "$(brew --prefix)/opt/python@3.14" 
 fi
 echo "Building AI OS for this Mac. This can take a few minutes."
 ./macos/build.sh
-open dist/AI-OS.dmg
+open "${AIOS_DIST_DIR:-dist}/AI-OS.dmg"

@@ -92,6 +92,40 @@ def _literal_lines(phrase, content, budget):
     return "\n".join(lines)
 
 
+def _literal_span(text, phrase):
+    folded = text.casefold()
+    pos = folded.find(phrase)
+    if pos >= 0:
+        return (source_offset(text, folded, pos),
+                source_offset(text, folded, pos + len(phrase) - 1) + 1)
+
+
+def _chunks(line, word, phrase):
+    """Group words into 450-character passages, keeping the first literal intact.
+
+    A longer match gets its own passage so it can be ranked before the
+    evidence budget is applied. The output loop clips it to fit.
+    """
+    if len(line) <= 450:
+        yield line
+        return
+    hit = _literal_span(line, phrase) if phrase else None
+    words = word.finditer(line)
+    token = next(words, None)
+    start = 0
+    while start < len(line):
+        end = min(start + 450, len(line))
+        while token and token.end() <= end:
+            token = next(words, None)
+        if token and start < token.start() < end and token.end() - token.start() <= 450:
+            end = token.start()
+        if hit and hit[0] < end < hit[1]:
+            # A CJK phrase or identifier may sit inside a much longer token.
+            end = hit[0] if hit[0] > start else hit[1]
+        yield line[start:end]
+        start = end
+
+
 def excerpts(question, content, budget, matches_only=False):
     """Rank paragraphs by query term overlap and include the original line numbers.
 
@@ -99,15 +133,14 @@ def excerpts(question, content, budget, matches_only=False):
     matches_only so a result never presents an unrelated line as a hit.
     """
 
-    if matches_only:
-        phrase = question.strip().casefold()
-        if phrase:
-            literal = _literal_lines(phrase, content, budget)
-            if literal:
-                return literal
+    phrase = question.strip().casefold()
+    if matches_only and phrase:
+        literal = _literal_lines(phrase, content, budget)
+        if literal:
+            return literal
 
     word = re.compile(r"[^\W_]{2,}")
-    query = {m[0].lower() for m in word.finditer(question)} - {
+    query = {m[0].casefold() for m in word.finditer(question)} - {
         "the",
         "from",
         "are",
@@ -119,31 +152,24 @@ def excerpts(question, content, budget, matches_only=False):
         "that",
         "with",
     }
-    # Split at word boundaries so terms straddling character 450 remain
-    # searchable. Long unbroken tokens are still bounded by the chunk size.
-    parts = []
-    for number, line in enumerate(content.splitlines(), 1):
-        start = 0
-        for token in word.finditer(line):
-            if token.end() > start + 450 and token.start() > start and len(token[0]) <= 450:
-                # Emit completed chunks, keeping the full current word together.
-                while start < token.start():
-                    edge = min(start + 450, token.start())
-                    piece = line[start:edge].strip()
-                    if piece:
-                        parts.append((number, piece))
-                    start = edge
-        for offset in range(start, len(line), 450):
-            piece = line[offset : offset + 450].strip()
-            if piece:
-                parts.append((number, piece))
     ranked = []
-    for number, text in parts:
-        matches = [m for m in word.finditer(text) if m[0].lower() in query]
-        if matches_only and not matches:
-            continue
-        ranked.append((len({m[0].lower() for m in matches}), number, text,
-                       matches[0].span() if matches else None))
+    for number, line in enumerate(content.splitlines(), 1):
+        for piece in _chunks(line, word, phrase if not matches_only else ""):
+            text = piece.strip()
+            if not text:
+                continue
+            matches = [m for m in word.finditer(text) if m[0].casefold() in query]
+            if matches_only and not matches:
+                continue
+            score = len({m[0].casefold() for m in matches})
+            # Prefer literal evidence even without word boundaries. Keep the
+            # term overlap ranking and padding for nonliteral passages.
+            span = _literal_span(text, phrase) if phrase and not matches_only else None
+            if span:
+                score += len(query) + 1
+            elif matches:
+                span = matches[0].span()
+            ranked.append((score, number, text, span))
     if matches_only and not ranked:
         return "No matching lines."[:max(0, budget)]
     ranked.sort(key=lambda item: -item[0])

@@ -72,6 +72,10 @@ def _launch(profile, headless):
              "--disable-notifications", "--disable-gpu", "--window-size=1100,780"]
     if headless:
         flags.append("--headless")
+        # A disposable, unattended Mac browser has no saved credentials.
+        # Do not let an invisible Keychain prompt stall its first navigation.
+        if sys.platform == "darwin":
+            flags.append("--use-mock-keychain")
     elif sys.platform.startswith("linux") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
         raise RuntimeError("Open the Linux desktop or enable headless browser mode.")
     clean = {k: os.environ[k] for k in ("USER", "LOGNAME", "LANG", "DISPLAY", "XAUTHORITY",

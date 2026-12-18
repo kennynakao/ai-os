@@ -76,3 +76,23 @@ WebKit state, selection review, Monitor and the example container. The example
 kept its workspace ID and starter file after recreation. Automated checks did
 not exercise physical Finder drops, pasting from another app, or the Save panel.
 The Linux desktop and Pi image were not booted on this Mac.
+
+## Mac 0.9.6 release checks
+
+On Apple silicon with macOS 26.5.1, 792 workspace and native tests and nine
+viewer tests passed. This run enabled the browser and storage benchmarks
+and used the [pinned sample files](platforms.md#reproduce-the-provider-checks)
+for the optional provider checks. The 100 MB fixture reopened in 0.29 seconds.
+
+The DMG was mounted read-only. A copied app passed strict signature checks
+and launched after ejection. We compared its workspace assets with the source
+and tested WebKit, selection review, Monitor, OCR and scanned PDFs. In a
+temporary folder we interrupted the pinned Ollama engine download, resumed it,
+verified its signature and checked that a second install worked offline.
+This test did not download a model.
+
+Isolated browser and WebKit sessions used synthetic accounts and responses.
+Tests covered switching after a quota error, early replies from both CLIs,
+draft recovery, consent dismissal and restart, and preserving a missing image
+until the author explicitly removes or replaces it. These checks measure the
+app's handling of replies. Live account limits and inference times vary.

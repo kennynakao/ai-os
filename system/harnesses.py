@@ -121,7 +121,7 @@ def direct(prompt, files, remote=False, limit=LOCAL_LIMIT):
     return direct_details(prompt, files, remote, limit)[0]
 
 
-def direct_details(prompt, files, remote=False, limit=LOCAL_LIMIT):
+def direct_details(prompt, files, remote=False, limit=LOCAL_LIMIT, *, rank_by=None):
     """Return the exact message and the count of sources that were sampled."""
     if not files:
         # The question is the whole message. Never truncate it locally.
@@ -138,7 +138,10 @@ def direct_details(prompt, files, remote=False, limit=LOCAL_LIMIT):
         texts = [f["content"] for f in files]
     else:
         overhead = len("\n\n".join([header, *headings, footer]))
-        texts = _allocate("This request", prompt, files, limit - overhead, limit, raw=True)
+        # The full skill still consumes space in the footer. Only the user's
+        # question should select evidence from a document that needs sampling.
+        query = prompt if rank_by is None else rank_by
+        texts = _allocate("This request", query, files, limit - overhead, limit, raw=True)
     sampled = sum(text != f["content"] for f, text in zip(files, texts))
     return "\n\n".join([header, *(h + t for h, t in zip(headings, texts)), footer]), sampled
 

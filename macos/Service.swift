@@ -266,15 +266,27 @@ final class Service {
 
     func stop() async {
         stopped = true
-        if let runner = modelProcess, runner.isRunning { runner.terminate() }
+        let owned = [child, modelProcess].compactMap { $0 }
         modelProcess = nil
         client.invalidateAndCancel()
-        guard let process = child, process.isRunning else { return }
-        process.terminate()
+        await Self.terminate(owned)
+    }
+
+    // A retry must not start a second writer or server while an owned process
+    // is still releasing the archive or port. Wait for both under one deadline.
+    static func terminate(_ owned: [Process]) async {
+        let running = owned.filter(\.isRunning)
+        guard !running.isEmpty else { return }
+        for process in running { process.terminate() }
         await Task.detached {
             let limit = ContinuousClock.now + .seconds(22)
-            while process.isRunning && ContinuousClock.now < limit { try? await Task.sleep(for: .milliseconds(100)) }
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            while running.contains(where: \.isRunning) && ContinuousClock.now < limit {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            for process in running where process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+            }
         }.value
     }
 }

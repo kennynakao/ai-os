@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -69,8 +70,10 @@ def validate_upload(name, content):
     """Apply the same bounds to desktop handoffs and browser uploads."""
     if (
         not isinstance(name, str)
-        or not 1 <= len(name.strip()) <= 128
-        or any(ord(k) < 32 or k in "/\\" for k in name)
+        or len(name) > 128 or name.strip() in ("", ".", "..")
+        or any(k in "/\\" or unicodedata.category(k) in ("Cs", "Cc", "Zl", "Zp")
+               or unicodedata.bidirectional(k) in ("RLO", "LRO", "RLE", "LRE", "PDF", "RLI", "LRI", "FSI", "PDI")
+               for k in name)
     ):
         raise ValueError("Use a simple file name.")
     if not isinstance(content, str) or "\0" in content:

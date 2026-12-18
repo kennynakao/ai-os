@@ -34,8 +34,18 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 ready() {
     curl -q -fs --noproxy '*' --max-time 2 "http://$host/api/version" | grep -q '"version"'
 }
+runtime_installed() {
+    # Searchable directories also pass -x. Check both components without
+    # following links before treating an old installation as executable.
+    local parent="$runtime/ollama"
+    [[ ! -L "$parent" && ( ! -e "$parent" || -d "$parent" ) ]] ||
+        install_error 27 'The Ollama installation folder is invalid.'
+    [[ ! -L "$bin" && ( ! -e "$bin" || ( -f "$bin" && -x "$bin" ) ) ]] ||
+        install_error 27 'The Ollama executable is invalid.'
+    [ -f "$bin" ]
+}
 installed() {
-    [ -x "$bin" ] || fail 'Run ./scripts/local-ollama.sh setup first.'
+    runtime_installed || fail 'Run ./scripts/local-ollama.sh setup first.'
 }
 owns_server() {
     [ -f "$pid_file" ] || return 1
@@ -45,36 +55,73 @@ owns_server() {
     command="$(ps -ww -p "$pid" -o command= 2>/dev/null || true)"
     [ "$command" = "$bin serve" ]
 }
+# Return distinct exit codes to the Mac app without exposing download diagnostics.
+install_error() { printf '%s\n' "$2" >&2; exit "$1"; }
+pause_install() {
+    trap '' INT TERM
+    if [ -n "${transfer:-}" ]; then
+        kill -TERM "$transfer" 2>/dev/null || true
+        # Don't let a retry append while the old writer still has the archive open.
+        wait "$transfer" 2>/dev/null || true
+    fi
+    exit 130
+}
+check_archive() {
+    # A resumable writer must never change another file through a hard link.
+    [[ ! -L "$archive" && ( ! -e "$archive" ||
+        ( -f "$archive" && "$(find "$archive" -type f -links 1 -print)" == "$archive" ) ) ]] ||
+        install_error 21 'Use a regular, unlinked file for the download.'
+}
+download_archive() {
+    local code=0
+    check_archive
+    curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 3 \
+        --connect-timeout 20 --speed-limit 100 --speed-time 60 "$@" --write-out '%{http_code}' \
+        "https://github.com/ollama/ollama/releases/download/v$version/ollama-darwin.tgz" -o "$archive" > "$stage/http" &
+    transfer=$!
+    wait "$transfer" || code=$?
+    transfer=
+    # A server without range support, or a stale offset, needs one clean request.
+    if [ "$code" -eq 33 ] || [ "$(cat "$stage/http")" = 416 ]; then return 33; fi
+    return "$code"
+}
 install_cli() {
-    [ "$(uname -sm)" = "Darwin arm64" ] || fail 'This helper supports Apple Silicon Macs. See docs/ollama.md for other hosts.'
-    if [ -x "$bin" ]; then return; fi
-    local archive temp
-    archive="$runtime/ollama-$version.tgz"
+    [ "$(uname -sm)" = "Darwin arm64" ] || install_error 20 'This helper supports Apple Silicon Macs. See docs/ollama.md for other hosts.'
+    if runtime_installed; then return; fi
+    local archive="$runtime/ollama-$version.tgz" transfer= result=0
+    check_archive
+    stage="$(mktemp -d "$runtime/unpack.XXXXXXXX")"
+    trap 'if [[ "$stage" == "$runtime"/unpack.* && -d "$stage" ]]; then rm -r -- "$stage"; fi' EXIT
+    trap pause_install INT TERM
     if ! [ -f "$archive" ] || [ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" != "$sha" ]; then
         if [ "${AIOS_OFFLINE:-0}" = 1 ] || [ "${AIOS_METERED:-0}" = 1 ]; then
-            fail 'Runtime download paused for this connection.'
+            install_error 22 'Runtime download paused for this connection.'
         fi
-        curl -q --fail --location --silent --show-error --proto '=https' --proto-redir '=https' --retry 3 \
-            --connect-timeout 20 --speed-limit 100 --speed-time 60 --continue-at - \
-            "https://github.com/ollama/ollama/releases/download/v$version/ollama-darwin.tgz" -o "$archive" &
-        local transfer=$!
-        trap 'kill "$transfer" 2>/dev/null || true; exit 130' INT TERM
-        wait "$transfer" || fail 'Download interrupted. Check the connection and try again to resume.'
-        trap - INT TERM
+        if [ -s "$archive" ]; then
+            download_archive --continue-at - || result=$?
+            if [ "$result" -eq 33 ]; then
+                result=0
+                download_archive || result=$?
+            fi
+        else
+            download_archive || result=$?
+        fi
+        [ "$result" -eq 0 ] || install_error 23 'Download interrupted. Check the connection and try again to resume.'
+        rm "$stage/http"
     fi
     if [ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" != "$sha" ]; then
-        rm -f "$archive"
-        fail 'Ollama archive failed verification. Nothing installed.'
+        rm "$archive"
+        install_error 24 'Ollama archive failed verification. Nothing installed.'
     fi
-    temp="$(mktemp -d "$runtime/unpack.XXXXXXXX")"
-    tar -xzf "$archive" -C "$temp"
-    [ -x "$temp/ollama" ] || fail 'Ollama archive layout changed.'
-    codesign --verify --strict "$temp/ollama"
+    tar -xzf "$archive" -C "$stage" || install_error 25 'Could not unpack Ollama. Check available space.'
+    [[ ! -L "$stage/ollama" && -f "$stage/ollama" && -x "$stage/ollama" ]] || install_error 25 'Ollama archive layout changed.'
+    codesign --verify --strict "$stage/ollama" || install_error 26 'Ollama signature verification failed.'
     if [ -d "$runtime/ollama" ]; then
-        rmdir "$runtime/ollama" || fail 'An incomplete installation already exists. Inspect .runtime/ollama.'
+        rmdir "$runtime/ollama" || install_error 27 'An incomplete installation already exists. Inspect the Ollama runtime directory.'
     fi
-    mv "$temp" "$runtime/ollama"
-    rm -f "$archive"
+    mv "$stage" "$runtime/ollama"
+    trap - EXIT INT TERM
+    rm "$archive"
 }
 
 select_device() {

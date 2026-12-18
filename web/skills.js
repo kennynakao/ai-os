@@ -91,7 +91,7 @@ async function skillRequest(operation, body) {
       if (!current()) return;
       if (operation === 'remove') return skillList();
       skillDialog('Skill installed', '<strong>' + e(result.name) + '</strong>' +
-        '<small>Select it in Harnesses &amp; skills whenever you want to use it.</small>' +
+        '<small>Choose it from Skills in the chat box whenever you want to use it.</small>' +
         '<div class="buttons">' + btn('skill-use', result.id, model === 'search' ? 'Use with Auto' : 'Use in chat', 'primary') +
         btn('close', '', 'Done', 'border') + '</div>');
     } else if (current()) skillPreview(result, operation === 'inspect');

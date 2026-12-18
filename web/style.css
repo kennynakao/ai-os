@@ -1590,3 +1590,57 @@ pre {
     max-height: 60px;
   }
 }
+
+/* Name the tools when there is room. Keep the compact rail available. */
+.brand { display: flex; align-items: center; }
+.brand strong, #side-toggle { display: none; }
+#ask:focus-within { box-shadow: inset 0 0 0 1px #ffffff38; }
+.device.setup #lamp, .device.setup #host, .device.setup #runtime:before { display: none; }
+.device.setup #runtime { color: var(--warm); }
+#extras .primary { color: #181818; }
+#extras .primary:hover { background: #fff; }
+.reply-actions .recovery {
+  color: #b5d5fc;
+  background: #92bdf214;
+  font-size: 13px;
+  margin: 7px 4px 0 0;
+  padding: 7px 12px;
+}
+.reply-actions .recovery:hover { background: #92bdf22e; }
+.waiting { font-variant-numeric: tabular-nums; }
+@media (min-width: 1000px) {
+  #side-toggle { display: inline-flex; padding: 7px; }
+  #layout:not(.icons-only) { --rail: 186px; }
+  #layout:not(.icons-only) #side {
+    align-items: stretch;
+    padding: 0 12px 14px;
+    gap: 4px;
+  }
+  #layout:not(.icons-only) .brand { height: 66px; padding: 0 9px; gap: 10px; flex: none; }
+  #layout:not(.icons-only) .logo { margin: 0; width: 30px; height: 30px; filter: none; }
+  #layout:not(.icons-only) .brand strong { display: inline; letter-spacing: -.045em; font-size: 17px; }
+  #layout:not(.icons-only) header .wordmark,
+  #layout:not(.icons-only) header .separator { display: none; }
+  #layout:not(.icons-only) header { padding-left: 15px; gap: 10px; }
+  #layout:not(.icons-only) #viewTitle { color: var(--ink); font-weight: 580; font-size: 14px; }
+  #layout:not(.icons-only) nav { gap: 4px; }
+  #layout:not(.icons-only) #side button {
+    display: flex; width: 100%; height: 39px; gap: 11px; padding: 0 12px;
+    border-radius: 9px; font-size: 13px; font-weight: 530; white-space: nowrap;
+  }
+  #layout:not(.icons-only) #side button::after {
+    display: inline; position: static; transform: none; background: transparent;
+    font: inherit; color: inherit; box-shadow: none; padding: 0; content: attr(aria-label);
+  }
+  #layout:not(.icons-only) #side button .svg { width: 17px; height: 17px; }
+  #layout:not(.icons-only) #side .new { color: #c5defb; background: #92bdf213; }
+  #layout:not(.icons-only) #side .new:hover { background: #92bdf227; }
+  #layout:not(.icons-only) #activity.busy span:after { right: 10px; top: 14px; }
+}
+@media (min-width: 1000px) and (max-height: 555px) {
+  #layout:not(.icons-only) #side button { height: 32px; min-height: 32px; }
+  #layout:not(.icons-only) .brand { height: 44px; }
+}
+@media (max-width: 899px) {
+  .device.setup { display: none; }
+}

@@ -94,9 +94,21 @@ def _run(args, folder, env, cancel, data=b"", timeout=TIMEOUT, status=False, on_
             while selector.get_map() or child.poll() is None:
                 if cancel.is_set():
                     raise InterruptedError()
-                if time.monotonic() >= deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise CliError("CLI timed out. Check the account before trying again.")
-                for key, _ in selector.select(0.08):
+                wait = min(remaining, 0.08)
+                if not selector.get_map():
+                    # EOF often precedes exit by a few milliseconds. Waiting
+                    # on an empty selector would always cost the full interval.
+                    try:
+                        child.wait(timeout=wait)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    continue
+                for key, _ in selector.select(wait):
+                    if cancel.is_set():
+                        raise InterruptedError()
                     pipe = key.fileobj
                     try:
                         if pipe is child.stdin:
@@ -116,9 +128,14 @@ def _run(args, folder, env, cancel, data=b"", timeout=TIMEOUT, status=False, on_
                                 if on_line and pipe is child.stdout:
                                     # Lines can straddle reads, including inside a UTF-8 character.
                                     while (end := output.find(b"\n", offset)) >= 0:
+                                        if cancel.is_set():
+                                            raise InterruptedError()
                                         on_line(bytes(output[line_start:end]))
                                         offset = line_start = end + 1
                                 continue
+                            if on_line and pipe is child.stdout and line_start < len(output):
+                                # EOF completes the last record even without a newline.
+                                on_line(bytes(output[line_start:]))
                     except BlockingIOError:
                         continue
                     except BrokenPipeError:
@@ -185,6 +202,8 @@ def check_account(provider, cancel):
         return {"signed_in": True}
     except CliError as error:
         raise ValueError(str(error)) from None
+    except InterruptedError:
+        raise ValueError("CLI sign-in check cancelled.") from None
     except (OSError, RecursionError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError):
         raise ValueError("Could not check the CLI. Verify its installation.") from None
     finally:
@@ -223,37 +242,70 @@ def _check_claude_error(result):
         raise CliError("Update Claude Code on the AI OS host. This version cannot run the selected model.")
 
 
-def _answer(provider, raw):
-    text = None
-    if provider == "claude-cli":
-        result = json.loads(raw)
-        _check_claude_error(result)
-        if (isinstance(result, dict) and result.get("type") == "result"
-                and result.get("subtype") == "success" and not result.get("is_error")
-                and result.get("stop_reason") in (None, "end_turn", "stop_sequence", "refusal")):
-            text = result.get("result")
-    else:
-        completed = False
-        for line in raw.splitlines():
-            if not line.strip():
-                continue
-            event = json.loads(line)
-            if not isinstance(event, dict) or completed:
-                raise CliError("Codex returned an unexpected event.")
-            kind = event.get("type")
-            if kind in ("error", "turn.failed"):
-                raise CliError("Codex could not complete the request. Check your CLI sign-in and limits.")
-            if kind == "item.completed":
-                item = event.get("item")
-                if isinstance(item, dict) and item.get("type") == "agent_message":
-                    text = item.get("text")
-            if kind == "turn.completed":
-                completed = True
-        if not completed:
-            text = None
+def _checked_text(text):
     if not isinstance(text, str) or not text.strip():
         raise CliError("CLI did not return a complete text response. Check your sign-in and limits.")
     text.encode("utf-8")
+    return text
+
+
+def _claude_text(result):
+    if (not isinstance(result, dict) or result.get("type") != "result"
+            or result.get("parent_tool_use_id") is not None):
+        raise CliError("Claude did not return a complete response.")
+    _check_claude_error(result)
+    if (result.get("subtype") != "success" or result.get("is_error")
+            or result.get("stop_reason") not in (None, "end_turn", "stop_sequence", "refusal")):
+        raise CliError("Claude could not complete the request. Check your CLI sign-in and limits.")
+    return _checked_text(result.get("result"))
+
+
+class _CodexTurn:
+    """Use the same answer selection for the provisional display and the saved turn."""
+
+    def __init__(self):
+        self.message = None
+        self.started = False
+        self.completed = False
+
+    def accept(self, event):
+        if not isinstance(event, dict) or self.completed:
+            raise CliError("Codex returned an unexpected event.")
+        kind = event.get("type")
+        if kind == "turn.started":
+            # One approval covers one turn. Legacy streams can omit the start
+            # marker, but a new start must never complete an earlier answer.
+            if self.started or self.message is not None:
+                raise CliError("Codex started a second turn. No reply was saved.")
+            self.started = True
+        if kind in ("error", "turn.failed"):
+            raise CliError("Codex could not complete the request. Check your CLI sign-in and limits.")
+        if kind == "item.completed":
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                # Older versions omit phase. Use the last such item only when
+                # there is no explicit final answer. Never promote commentary.
+                if item.get("phase") == "final_answer":
+                    self.message = item
+                    return _checked_text(item.get("text"))
+                if item.get("phase") is None and not (self.message or {}).get("phase"):
+                    self.message = item
+        if kind == "turn.completed":
+            self.completed = True
+            return _checked_text((self.message or {}).get("text"))
+        return None
+
+
+def _answer(provider, raw):
+    if provider == "claude-cli":
+        return _claude_text(json.loads(raw))
+    turn = _CodexTurn()
+    text = None
+    for line in raw.splitlines():
+        if line.strip():
+            text = turn.accept(json.loads(line))
+    if not turn.completed:
+        raise CliError("Codex did not return a complete response.")
     return text
 
 
@@ -284,7 +336,11 @@ def _claude_result(raw):
         if not line.strip():
             continue
         event = json.loads(line)
-        if result is not None or not isinstance(event, dict) or event.get("type") == "error":
+        if not isinstance(event, dict):
+            raise CliError("Claude returned an unexpected event.")
+        if event.get("parent_tool_use_id") is not None:
+            continue
+        if result is not None or event.get("type") == "error":
             raise CliError("Claude returned an unexpected event.")
         if event.get("type") == "result":
             result = line
@@ -319,7 +375,8 @@ class _Preview:
         self.claude = provider == "claude-cli"
         self.update = update
         self.text_blocks = set()
-        self.latest = None
+        self.replace_next = False
+        self.turn = None if self.claude else _CodexTurn()
         self.ended = False
 
     def __call__(self, line):
@@ -328,52 +385,39 @@ class _Preview:
         try:
             event = json.loads(line)
         except (ValueError, RecursionError):
-            # Stop previewing malformed streams. Final parsing will reject them.
-            self.ended = True
-            return
+            # A complete, invalid record cannot pass final validation. Stop
+            # the child now without echoing provider output into Activity.
+            raise CliError("The CLI returned an unreadable response.") from None
         if not isinstance(event, dict):
-            self.ended = True
-            return
+            raise CliError("The CLI returned an unreadable response.")
         kind = event.get("type")
         if not self.claude:
-            if kind == "turn.failed":
-                raise CliError("Codex could not complete the request. Check your CLI sign-in and limits.")
-            if kind == "error":
-                self.ended = True
-            elif kind == "turn.started":
+            text = self.turn.accept(event)
+            self.ended = self.turn.completed
+            if kind == "turn.started":
                 self.update("waiting")
-            elif kind == "item.completed":
-                item = event.get("item")
-                if isinstance(item, dict) and item.get("type") == "agent_message":
-                    # Codex messages are replacements, never token deltas. Some
-                    # CLI versions omit phase, so wait for turn.completed then.
-                    self.latest = item.get("text")
-                    if item.get("phase") == "final_answer" and isinstance(self.latest, str):
-                        self.update("finishing", self.latest, True)
-            elif kind == "turn.completed":
-                self.ended = True
-                if isinstance(self.latest, str):
-                    self.update("finishing", self.latest, True)
+            if text is not None:
+                self.update("finishing", text, True)
             return
 
         if event.get("parent_tool_use_id") is not None:
             return
         if kind == "result":
             self.ended = True
-            _check_claude_error(event)
-            if (event.get("subtype") == "success" and not event.get("is_error")
-                    and event.get("stop_reason") in (None, "end_turn", "stop_sequence", "refusal")
-                    and isinstance(event.get("result"), str)):
-                self.update("finishing", event["result"], True)
+            self.update("finishing", _claude_text(event), True)
         elif kind == "error":
-            self.ended = True
+            raise CliError("Claude returned an unexpected event.")
         elif kind == "system" and event.get("subtype") == "init":
             self.update("waiting")
         elif kind == "stream_event" and isinstance(event.get("event"), dict):
             block = event["event"]
             index = block.get("index")
-            if block.get("type") == "message_start":
+            if block.get("type") in ("message_start", "message_stop"):
                 self.text_blocks.clear()
+                # A retry or another assistant message must not append its
+                # opening words to the previous provisional answer.
+                self.replace_next = True
+                return
             if type(index) is not int:
                 return
             if block.get("type") == "content_block_start":
@@ -386,8 +430,12 @@ class _Preview:
             elif block.get("type") == "content_block_delta" and index in self.text_blocks:
                 delta = block.get("delta")
                 if (isinstance(delta, dict) and delta.get("type") == "text_delta"
-                        and isinstance(delta.get("text"), str)):
-                    self.update("writing", delta["text"])
+                        and isinstance(delta.get("text"), str) and delta["text"]):
+                    if self.replace_next:
+                        self.update("writing", delta["text"], True)
+                        self.replace_next = False
+                    else:
+                        self.update("writing", delta["text"])
 
 
 def generate(provider, message, cancel, model, *, reviewed=None, image=None, update=None, quick=False):

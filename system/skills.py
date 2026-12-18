@@ -37,6 +37,10 @@ def download(host, path, limit):
         if response.status != 200:
             raise ValueError("GitHub could not open this link. Try a direct public SKILL.md link.")
         data = response.read(limit + 1)
+        # A bounded HTTPResponse.read() can return a valid UTF-8 prefix at
+        # early EOF without raising IncompleteRead. Never preview a fragment.
+        if len(data) <= limit and isinstance(response.length, int) and response.length > 0:
+            raise ValueError("The GitHub download was incomplete. Try previewing the skill again.")
         if len(data) <= limit and response.getheader("Content-Encoding") == "gzip":
             # Bound both the wire response and decompressed data, even if
             # a collection has a particularly large directory structure.

@@ -11,6 +11,14 @@ from system.engine import Engine
 
 
 class AccountChecks(unittest.TestCase):
+    def test_cancelled_status_does_not_report_a_broken_installation(self):
+        cancel = threading.Event()
+        cancel.set()
+        with patch.object(cli, "executable", return_value="/stub"), patch.object(cli.subprocess, "Popen") as run:
+            with self.assertRaisesRegex(ValueError, "cancelled"):
+                cli.check_account("codex-cli", cancel)
+            run.assert_not_called()
+
     def test_uses_only_status_commands_and_never_exposes_account(self):
         with patch.object(cli, "executable", return_value="/cli"), patch.object(cli, "_run") as run:
             for provider, args, output in [

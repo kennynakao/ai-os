@@ -7,6 +7,7 @@ final class App: NSObject, NSApplicationDelegate {
     static let smoke = CommandLine.arguments.contains("--test") || CommandLine.arguments.contains("--test-container")
     var sessions = [Bool: Workspace]()
     var quitting = false
+    let recovery = DraftRecovery()
     private var stoppingExample = false
 
     lazy var selectionShortcut = SelectionShortcut { [weak self] text in
@@ -54,6 +55,7 @@ final class App: NSObject, NSApplicationDelegate {
         file.addItem(withTitle: "Ask AI OS About Copied Text", action: #selector(askCopied), keyEquivalent: "")
         file.addItem(withTitle: "Ask AI OS About Files…", action: #selector(askFiles), keyEquivalent: "o")
         file.addItem(.separator())
+        recovery.install(in: file)
         file.addItem(withTitle: "Show Mac Agent Folder in Finder", action: #selector(reveal), keyEquivalent: "")
         file.addItem(.separator())
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -139,6 +141,7 @@ final class App: NSObject, NSApplicationDelegate {
         if !quitting {
             quitting = true
             selectionShortcut.stop()
+            recovery.discard()
             Task {
                 for session in sessions.values { await session.stop() }
                 sender.reply(toApplicationShouldTerminate: true)
@@ -272,6 +275,9 @@ final class Workspace: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
         stack.orientation = .vertical
         stack.spacing = 18
         if failed {
+            if !example && !app.recovery.texts.isEmpty {
+                stack.addArrangedSubview(app.recovery.button())
+            }
             stack.addArrangedSubview(NSButton(title: "Try Again", target: self, action: #selector(start)))
         } else {
             let spinner = NSProgressIndicator()
@@ -313,7 +319,15 @@ final class Workspace: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadD
                     try await Task.sleep(for: .seconds(4))
                     if await service.healthy(url) { misses = 0 } else { misses += 1 }
                     if misses >= 3 || service.child?.isRunning == false {
-                        throw LaunchFailure("The workspace service stopped responding. Check \(example ? "Docker Desktop" : "your local workspace") and try again.")
+                        guard !Task.isCancelled else { return }
+                        let message = "The workspace service stopped responding. Check \(example ? "Docker Desktop" : "your local workspace") and try again."
+                        if !example, !App.smoke, let browser, origin == url {
+                            app.recovery.capture(browser, verifiedOrigin: url) { [weak self, weak service] in
+                                if let self, self.failed, self.service === service { self.status(message) }
+                            }
+                        }
+                        failure(message)
+                        return
                     }
                 }
             } catch {

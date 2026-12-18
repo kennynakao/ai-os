@@ -13,6 +13,101 @@ from system.engine import Engine
 
 
 class PreviewTests(unittest.TestCase):
+    def test_second_start_cannot_complete_an_abandoned_message(self):
+        start = b'{"type":"turn.started"}'
+        answered = b'{"type":"item.completed","item":{"type":"agent_message","text":"abandoned"}}'
+        done = b'{"type":"turn.completed"}'
+        for records in ([start, answered, start, done], [answered, start, done], [start, start, answered, done]):
+            preview = cli._Preview("codex-cli", lambda *event: None)
+            with self.subTest(records=records):
+                with self.assertRaisesRegex(cli.CliError, "second turn"):
+                    for line in records:
+                        preview(line)
+                with self.assertRaisesRegex(cli.CliError, "second turn"):
+                    cli._answer("codex-cli", b"\n".join(records))
+
+    def test_invalid_record_fails_without_waiting_for_exit_or_exposing_output(self):
+        for provider in cli.COMMANDS:
+            for record in (b'bad secret', b'[{"type":"secret"}]', b'null'):
+                preview = cli._Preview(provider, lambda *event: self.fail(event))
+                with self.subTest(provider=provider, record=record):
+                    with self.assertRaisesRegex(cli.CliError, "unreadable") as caught:
+                        preview(record)
+                    self.assertNotIn("secret", str(caught.exception))
+
+    def test_commentary_never_becomes_a_codex_answer(self):
+        def message(phase, text):
+            return json.dumps(dict(type="item.completed",
+                                   item=dict(type="agent_message", phase=phase, text=text))).encode()
+        draft = message("commentary", "private draft")
+        done = b'{"type":"turn.completed"}'
+        for records, expected in (
+            ([draft, done], None),
+            ([message("final_answer", "final"), draft, done], "final"),
+            ([message("final_answer", "final"), message(None, "unphased"), done], "final"),
+            ([message(None, "first"), message(None, "last"), done], "last"),
+        ):
+            with self.subTest(records=records):
+                visible = []
+                preview = cli._Preview("codex-cli", lambda *event: visible.append(event[1]))
+                raw = b"\n".join(records)
+                if expected is None:
+                    with self.assertRaises(cli.CliError):
+                        for line in records:
+                            preview(line)
+                    with self.assertRaises(cli.CliError):
+                        cli._answer("codex-cli", raw)
+                    self.assertEqual(visible, [])
+                else:
+                    for line in records:
+                        preview(line)
+                    self.assertEqual(set(visible), {expected})
+                    self.assertEqual(cli._answer("codex-cli", raw), expected)
+
+    def test_nested_claude_result_cannot_replace_or_preempt_parent(self):
+        nested = b'{"type":"result","subtype":"success","parent_tool_use_id":"x","result":"child"}'
+        top = b'{"type":"result","subtype":"success","result":"answer"}'
+        with self.assertRaises(cli.CliError):
+            cli._claude_result(nested)
+        with self.assertRaises(cli.CliError):
+            cli._answer("claude-cli", nested)
+        raw = b"\n".join([nested, top, nested])
+        seen = []
+        preview = cli._Preview("claude-cli", lambda *event: seen.append(event))
+        for line in raw.splitlines():
+            preview(line)
+        self.assertEqual(seen, [("finishing", "answer", True)])
+        self.assertEqual(cli._answer("claude-cli", cli._claude_result(raw)), "answer")
+        with self.assertRaises(cli.CliError):
+            cli._claude_result(raw + b"\n" + top)
+
+    def test_terminal_failures_do_not_wait_for_a_lingering_process(self):
+        for provider, raw in (
+            ("codex-cli", b'{"type":"error","message":"secret"}\n{"type":"turn.failed"}\n'),
+            ("claude-cli", b'{"type":"result","is_error":true,"result":"secret"}\n'),
+            ("claude-cli", b'{"type":"result","is_error":true,"result":"secret"}'),
+        ):
+            with self.subTest(provider=provider, raw=raw), tempfile.TemporaryDirectory() as folder:
+                script = f"import os,time; os.write(1,{raw!r}); os.close(1); time.sleep(5)"
+                preview = cli._Preview(provider, lambda *event: self.fail(event))
+                with self.assertRaisesRegex(cli.CliError, "could not complete") as caught:
+                    cli._run([sys.executable, "-B", "-I", "-c", script], folder, {},
+                             threading.Event(), timeout=1.5, on_line=preview)
+                self.assertNotIn("secret", str(caught.exception))
+
+    def test_cancel_stops_callbacks_in_same_read(self):
+        cancel = threading.Event()
+        seen = []
+
+        def stop(line):
+            seen.append(line)
+            cancel.set()
+
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(InterruptedError):
+            cli._run([sys.executable, "-B", "-I", "-c", "print('first'); print('second')"],
+                     folder, {}, cancel, timeout=2, on_line=stop)
+        self.assertEqual(seen, [b"first"])
+
     def test_codex_never_concatenates_messages_or_displays_internal_items(self):
         visible = []
         preview = cli._Preview("codex-cli", lambda *event: visible.append(event))
@@ -42,9 +137,28 @@ class PreviewTests(unittest.TestCase):
         block("content_block_delta", delta=dict(type="text_delta", text="visible"))
         block("content_block_stop")
         block("content_block_delta", delta=dict(type="text_delta", text="too late"))
+        block("content_block_start", content_block={"type": "text"})
+        block("message_stop")
+        block("content_block_delta", delta=dict(type="text_delta", text="after message"))
         with self.assertRaisesRegex(cli.CliError, "usage limit"):
             preview(json.dumps(dict(type="result", is_error=True, result="You've hit your weekly limit")))
         self.assertEqual(seen, [("writing", "visible")])
+
+    def test_claude_restarted_message_replaces_previous_partial(self):
+        seen = []
+
+        def display(stage, text, replace=False):
+            seen.append(text if replace or not seen else seen[-1] + text)
+
+        preview = cli._Preview("claude-cli", display)
+        for chunks in (["draft"], ["", "new", " reply"]):
+            preview(b'{"type":"stream_event","event":{"type":"message_start"}}')
+            preview(b'{"type":"stream_event","event":{"type":"content_block_start",'
+                    b'"index":0,"content_block":{"type":"text"}}}')
+            for text in chunks:
+                block = dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text=text))
+                preview(json.dumps(dict(type="stream_event", event=block)))
+        self.assertEqual(seen, ["draft", "new", "new reply"])
 
     def test_jsonl_handles_split_utf8_and_multiple_lines(self):
         script = ("import os,time\n"
@@ -95,6 +209,19 @@ class FastChatTests(unittest.TestCase):
             self.assertTrue(call.call_args.kwargs["quick"])
             self.assertEqual(call.call_args.args[1], "hello")
             self.assertEqual(self.engine.sync(dict(chat=req["chat"], brief=True))["turns"][0]["answer"], "Done")
+
+    def test_cli_review_after_local_catalog_invalidation_stays_responsive(self):
+        request, review = self.ask()
+        self.engine._invalidate_inventory()
+        with patch.object(providers, "inventory", side_effect=AssertionError("unexpected model probe")), \
+             patch.object(cli, "executable", return_value="/stub"):
+            view = self.engine.sync(dict(chat=request["chat"]))
+            self.assertEqual(view["state"]["reviews"][0]["id"], request["id"])
+            self.assertIn("codex-cli", view["state"]["inventory"]["cloud"])
+            self.assertIsNone(self.engine.catalog)
+            self.engine.control(request["id"], "stop")
+        with patch.object(providers, "inventory", return_value=dict(cloud=[], models=[], online=True)):
+            self.assertTrue(self.engine.sync(dict(chat=request["chat"]))["state"]["inventory"]["online"])
 
     def test_normal_approval_is_unchanged_and_complex_prompts_skip_quick(self):
         with patch.object(cli, "generate", return_value="Done") as call:
