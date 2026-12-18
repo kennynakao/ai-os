@@ -188,7 +188,7 @@ class CliCloudTests(unittest.TestCase):
 
     def test_deadline_and_precancel_do_not_leave_process(self):
         with self.assertRaisesRegex(cli.CliError, "timed out"):
-            cli._run([sys.executable, "-c", "import time; time.sleep(10)"],
+            cli._run([sys.executable, "-B", "-c", "import time; time.sleep(10)"],
                      str(self.home), {}, self.stop, timeout=.15)
         self.stop.set()
         with patch.object(cli.subprocess, "Popen") as start, self.assertRaises(InterruptedError):

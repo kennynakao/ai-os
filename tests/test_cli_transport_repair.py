@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from system import cli_cloud
 
-SLEEPER = [sys.executable, "-I", "-c", "import time; time.sleep(30)"]
+SLEEPER = [sys.executable, "-B", "-I", "-c", "import time; time.sleep(30)"]
 
 
 class GroupKillFailureTests(unittest.TestCase):

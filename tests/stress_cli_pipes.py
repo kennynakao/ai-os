@@ -46,7 +46,7 @@ def trial(mode):
     cancel = threading.Event()
     with tempfile.TemporaryDirectory() as folder:
         def invoke():
-            return cli_cloud._run([sys.executable, "-I", "-S", "-c", CHILD, mode,
+            return cli_cloud._run([sys.executable, "-B", "-I", "-S", "-c", CHILD, mode,
                                    str(cli_cloud.MAX_OUTPUT)], folder, {}, cancel,
                                   data=PAYLOAD, timeout=8, status=True)
 
