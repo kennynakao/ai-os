@@ -255,8 +255,11 @@ async function inspect(id, line = 0) {
   try {
     result = await api('file/' + id);
   } catch (error) {
-    if (dialog.open && pending.isConnected) throw error;
-    return;
+    if (!dialog.open || !pending.isConnected) return;
+    // This loading screen was opened after the initiating click. Only its
+    // own request can dismiss it, never a late failure from another file.
+    close();
+    throw error;
   }
   if (!dialog.open || !pending.isConnected) return;
   const { file, events } = result;

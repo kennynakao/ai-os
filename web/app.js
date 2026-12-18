@@ -1098,6 +1098,7 @@ async function action(a, id) {
   if (a.startsWith('wf-')) return workflowAction(a.slice(3), id);
   if (a === 'quick') return quickSearch();
   if (a === 'quick-actions') return draftActions(id);
+  if (a === 'selection-review' || a === 'selection-discard') return handleSelection(a);
   if (a === 'file-actions') return fileActions(id);
   if (a === 'check-sources') return checkSources(id);
   if (a === 'save-answer') return saveAnswer(id);
@@ -1293,13 +1294,16 @@ async function action(a, id) {
     }
   }
 }
-const fail = (err) => {
-  if ($('modal').open) close();
+// A background failure has no authority to dismiss a dialog. A clicked
+// action can close only the dialog that owned it when the action started.
+const fail = (err, version) => {
+  if (version === dialogVersion && $('modal').open) close();
   toast(err.message || 'Could not reach the workspace.');
 };
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-act]');
-  if (b) action(b.dataset.act, b.dataset.id).catch(fail);
+  const version = dialogVersion;
+  if (b) action(b.dataset.act, b.dataset.id).catch(err => fail(err, version));
 });
 document.addEventListener('submit', (ev) => {
   if (ev.target.id === 'custom') {

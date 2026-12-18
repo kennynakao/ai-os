@@ -116,18 +116,59 @@ function fileActions(id) {
 }
 
 const selectionId = () => location.hash.match(/^#handoff\/([a-f0-9]{32})$/)?.[1];
+// A late one-use handoff lives only in this tab. Keep it available after
+// closing a preview until the user creates a draft or explicitly discards it.
+const pendingSelections = [];
+const selectionLimit = 4;
+let selectionLoads = 0, selectionNotice = '';
+function finishSelection() {
+  pendingSelections.shift();
+  selectionNotice = '';
+}
+function handleSelection(action) {
+  const item = pendingSelections[0];
+  if (!item) return;
+  if (action === 'selection-discard') {
+    if (!confirm('Discard this desktop selection from this tab?')) return;
+    finishSelection();
+    updateComposer();
+    return;
+  }
+  showActions(item.files, item.text, '', true, () => pendingSelections[0] === item, finishSelection);
+}
+
 async function receiveSelection() {
   const id = selectionId();
   if (!id) return;
   // Retire the one-use fragment before rendering or loading the selection.
   writeLocation(true);
-  try {
-    const {text, files} = await api('handoff/take', {id});
-    if (!state) await refresh(true);
-    showActions(files, text, '', true);
-  } catch (error) {
-    modal('Selection unavailable', '<p>' + e(error.message) + '</p><p>Choose Ask AI OS again from the desktop.</p>');
+  // Reserve capacity before fetching. Several handoffs can arrive before
+  // the first one finishes. Never consume a ticket if its data cannot fit.
+  if (pendingSelections.length + selectionLoads >= selectionLimit) {
+    selectionNotice = 'New selection not loaded. Review or discard a waiting selection, then choose Ask AI OS again.';
+    if (state && view === 'chat') updateComposer();
+    return toast(selectionNotice);
   }
+  const origin = typeof dialogVersion === 'number' ? {dialogVersion, navigation} : null;
+  const available = () => !origin || (origin.dialogVersion === dialogVersion &&
+    origin.navigation === navigation && !$('modal').open && !locked && !importing);
+  const ready = available();
+  selectionLoads++;
+  let item;
+  try {
+    item = await api('handoff/take', {id});
+    // Even if sync fails, keep the selection until the workspace reconnects.
+    if (!state) await refresh(true).catch(() => {});
+  } catch (error) {
+    if (!ready || !available()) return toast('Desktop selection unavailable. Choose Ask AI OS again.');
+    return modal('Selection unavailable', '<p>' + e(error.message) + '</p><p>Choose Ask AI OS again from the desktop.</p>');
+  } finally {
+    selectionLoads--;
+  }
+  if (state && ready && available() && !pendingSelections.length) return showActions(item.files, item.text, '', true);
+  pendingSelections.push(item);
+  if (state && view === 'chat') updateComposer();
+  toast(selectionNotice || 'A desktop selection is waiting in Chat.');
 }
 
 // Extra-long selections become text attachments only with an explicit
@@ -145,7 +186,7 @@ function draftPlan(key, files, source, instruction) {
 }
 
 
-function showActions(files, text, preferred, newChat, sameDraft = () => true) {
+function showActions(files, text, preferred, newChat, sameDraft = () => true, onDrafted = () => {}) {
   const choices = recipeOrder(files, text);
   const canChat = state.inventory.models.length || (state.prefs.cloud === 'ask' && state.inventory.cloud.length);
   const searchOnly = !canChat && files.length;
@@ -179,6 +220,15 @@ function showActions(files, text, preferred, newChat, sameDraft = () => true) {
   if (source) source.value = text;
   const plan = () => draftPlan(key, files, source?.value || '', message.value);
   const instructions = new Map();
+  // File and desktop actions target the new-chat draft, even when an
+  // existing conversation with its own selected skill is on screen.
+  function skillChange(draft) {
+    const selected = harnesses().find(h => h.imported &&
+      h.id === (newChat && chat ? draftCache.get('')?.harness : harness));
+    if (!selected) return '';
+    const mode = harnesses().find(h => h.id === draft.mode)?.name || 'Direct';
+    return 'This draft will use ' + mode + ' instead of the saved skill “' + selected.name + '”.';
+  }
   function describe() {
     const draft = plan();
     const count = draft.imports.length;
@@ -188,6 +238,8 @@ function showActions(files, text, preferred, newChat, sameDraft = () => true) {
     submit.disabled = tooMany || !message.value.trim() || (!!source && !source.value.trim());
     submit.textContent = count ? 'Import & draft' : 'Create draft';
     const info = [];
+    const change = skillChange(draft);
+    if (change) info.push(change);
     if (draft.asFile) info.push('Selection.txt will hold the source text.');
     if (count) info.push(`${count === 1 ? 'One copy' : count + ' copies'} will be saved to Data map.`);
     if (!canChat && key !== 'search') info.push('Set up a model before sending.');
@@ -227,7 +279,10 @@ function showActions(files, text, preferred, newChat, sameDraft = () => true) {
     }
     const target = newChat ? '' : chat;
     if (target !== chat) saveDraft();
-    if (newChat && hasDraft(target) && !confirm('Replace the unsent new chat draft with this selection?')) return;
+    const change = skillChange(draft);
+    const replace = newChat && hasDraft(target);
+    if ((change || replace) && !confirm([change, replace
+      ? 'Replace the unsent new chat draft with this selection?' : 'Create this draft?'].filter(Boolean).join(' '))) return;
     const search = key === 'search';
     const choice = search ? 'search' : newChat || model === 'search' ? 'auto' : model;
     locked = true;
@@ -270,6 +325,7 @@ function showActions(files, text, preferred, newChat, sameDraft = () => true) {
       draftImage = null;
       $('prompt').value = draft.prompt;
       saveDraft();
+      onDrafted();
       writeLocation();
       close();
       toggleHistory(false);
@@ -364,10 +420,7 @@ function saveAnswer(id) {
         say(saved + ' The file list will update when the workspace reconnects. Save again only to keep another copy.');
         return;
       }
-      if (form.isConnected && $('modal').open) await inspect(result.id).catch(() => {
-        if ($('modal').open) close();
-        toast(saved);
-      });
+      if (form.isConnected && $('modal').open) await inspect(result.id).catch(() => toast(saved));
       else toast(saved);
     } finally {
       form.inert = false;

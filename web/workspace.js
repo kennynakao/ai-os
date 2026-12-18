@@ -340,6 +340,13 @@ function updateComposer() {
   if (!transcriptReady() || unsure || (chat && !lastTurnId())) $('send').disabled = true;
   // Recovery, Check status and Stop are independent; none may hide another.
   const groups = [];
+  if (typeof pendingSelections !== 'undefined' && pendingSelections.length) {
+    const count = pendingSelections.length;
+    const waiting = count === 1 ? 'Desktop selection waiting' : count + ' desktop selections waiting';
+    groups.push('<small role="status">' + (selectionNotice || waiting) + '</small>' +
+      btn('selection-review','',icon('file') + 'Review selection','chip') +
+      btn('selection-discard','',icon('trash') + 'Discard selection','chip'));
+  }
   if (orphan) {
     const more = orphanQueue.length - 1;
     groups.push('<small>Unsent draft from a deleted chat' + (more > 0 ? ' · ' + more + ' more waiting' : '') + '.</small>' +
@@ -562,8 +569,8 @@ function initWorkspace() {
   chat = id || '';
   restoreDraft(chat);
   window.addEventListener('hashchange', () => {
-    if (locked) return writeLocation(true);
     if (selectionId()) return receiveSelection();
+    if (locked) return writeLocation(true);
     const [next, target] = locationView();
     go(next, target, true).catch(fail);
   });
