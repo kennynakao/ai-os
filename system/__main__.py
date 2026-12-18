@@ -69,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _stopping(self):
-        closing = getattr(self.server.engine, "closing", None)
+        closing = getattr(getattr(self.server, "engine", None), "closing", None)
         return getattr(self.server, "stop_requested", False) or (
             closing is not None and closing.is_set())
 
@@ -84,6 +84,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "GET":
             if path == "/api/health":
                 # Launchers compare version and opaque workspace identity before reuse.
+                # A request accepted just before shutdown can reach this worker
+                # while the service still holds the lease but refuses all work.
+                if self._stopping():
+                    return self.send({"error": CLOSING}, 503)
                 health = {"app": "ai-os", "version": __version__}
                 if getattr(self.server, "workspace", None):
                     health["workspace"] = self.server.workspace

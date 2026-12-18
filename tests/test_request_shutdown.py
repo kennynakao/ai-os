@@ -89,6 +89,28 @@ class DeferredRequestTests(unittest.TestCase):
         self.client.send(self.body)
         self.finish(503)
 
+    def check_draining_health(self, stop):
+        # The launcher connects while the lease is held. The old server
+        # starts draining before the worker receives the health request.
+        self.server.workspace = 'old-workspace'
+        self.client.connect()
+        self.server.timeout = 5
+        self.server.handle_request()
+        self.assertEqual(self.server.in_flight, 1)
+        stop()
+        self.client.request('GET', '/api/health')
+        response = self.client.getresponse()
+        info = json.loads(response.read())
+        self.assertTrue(self.server.drain(5))
+        self.assertEqual(response.status, 503)
+        self.assertNotIn('workspace', info)
+
+    def test_launcher_cannot_reuse_a_server_after_its_stop_signal(self):
+        self.check_draining_health(self.server.request_stop)
+
+    def test_launcher_cannot_reuse_a_closing_engine(self):
+        self.check_draining_health(self.engine.closing.set)
+
     def test_last_byte_after_shutdown_cannot_change_context(self):
         self.begin(len(self.body))
         self.client.send(self.body[:-1])
