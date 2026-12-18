@@ -96,3 +96,30 @@ Tests covered switching after a quota error, early replies from both CLIs,
 draft recovery, consent dismissal and restart, and preserving a missing image
 until the author explicitly removes or replaces it. These checks measure the
 app's handling of replies. Live account limits and inference times vary.
+
+## Mac 0.9.7 release checks
+
+The 0.9.7 candidate passed 825 workspace and native tests plus nine viewer
+tests on an Apple silicon Mac. This included the optional Chromium checks,
+pinned provider samples and storage benchmarks. We repeated 125 tests using
+Python 3.14.10 and the service code extracted from the packaged app. Both
+signature checks passed, before and after running the tests.
+
+The disk image passed the copy, eject, launch and workspace asset checks.
+Separate WebKit probes verified 14 immediate reopens of keyboard search,
+retention of a pending desktop selection while editing a skill, approval
+cancellation, and recovery after relaunch. A disposable Docker example kept
+the same workspace identity, sample file and chat across restarts.
+
+To check the CLI response path, we ran both providers through temporary
+local executables with simulated status and generation output. We exercised
+conflicting login reports, interrupted streams, invalid UTF-8, trailing
+errors, delayed process exit and cancellation. The first visible words are
+provisional. The app still checks the final event and exit code before
+saving a successful answer. These checks do not predict provider speed or
+remaining account quota.
+
+A separate local test downloaded Qwen 2.5 0.5B into a temporary Ollama
+library. The engine answered two short prompts with cloud access off.
+The model remained available after restarting the local service. The test
+removed that temporary library afterward. No model weights ship in the DMG.
