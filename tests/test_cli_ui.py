@@ -105,7 +105,13 @@ const cases = {
     run("turns=[{id:'x', model:'codex-cli', status:'running', answer:''}]");
     run("liveChanges({x:{cli_stage:'waiting',cli_seconds:3,answer:''}},true)");
     assert.equal(elements['waiting-x'].textContent, 'Waiting for Codex · 3s');
+    const badge = makeEl('badge');
+    $el('turn-x').querySelector = () => badge;
+    run("liveChanges({x:{cli_stage:'writing',cli_seconds:4,answer:'<draft>'}},true)");
+    assert.equal(badge.textContent,'Writing');
     run("liveChanges({x:{cli_stage:'finishing',cli_seconds:4,answer:'<draft>'}},true)");
+    assert.equal(badge.textContent,'Finishing');
+    assert.match(run('transcript()'), />Finishing</);
     assert.equal(elements['response-x'].textContent, '<draft>');
   },
   async localVision() {

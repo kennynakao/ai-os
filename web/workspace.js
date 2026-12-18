@@ -321,6 +321,15 @@ function updateComposer() {
   const size = [...$('prompt').value.trim()].length + (currentHarness().chars || 0) +
     files.reduce((sum, f) => sum + (Number.isFinite(f?.chars) ? f.chars : 0), 0);
   const overflow = model === 'auto' && cloud.length > 0 && size > 8000;
+  // A single keystroke can cross the local limit while a file is attached.
+  // Show the proposed destination before the user opens the review.
+  const autoCloud = model === 'auto' && (!local.length || overflow) ? cloud.find(cloudProvider) : null;
+  const label = autoCloud ? 'Auto · ' + display(autoCloud) : display(model);
+  if ($('modelname').textContent !== label) {
+    $('modelname').textContent = label;
+    $('models').title = 'Choose a model · ' + label;
+    $('models').setAttribute('aria-label', 'Select model · ' + label);
+  }
   const footer = $('extras');
   let html = '';
   const imageBlocked = draftImage && (draftImage.missing || !canAttachImage());

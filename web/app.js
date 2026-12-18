@@ -68,8 +68,14 @@ const fmt = (n) =>
         : n + ' B';
 const stamp = (n) => new Date(n * 1000).toLocaleTimeString([], { hour12: false });
 const active = (j) => ['queued', 'running', 'stopping', 'approval'].includes(j.status);
-const status = (j) =>
-  `<span class="tag ${e(j.status)}">${e({ approval: 'Review', done: 'Complete' }[j.status] || j.status)}</span>`;
+function statusText(job) {
+  if (job.status === 'running' && job.answer) {
+    if (job.cli_stage === 'writing') return 'Writing';
+    if (job.cli_stage === 'finishing') return 'Finishing';
+  }
+  return {approval: 'Review', done: 'Complete'}[job.status] || job.status;
+}
+const status = (j) => `<span class="tag ${e(j.status)}">${e(statusText(j))}</span>`;
 const names = {
   chat: 'Chat',
   library: 'Models & skills',
@@ -439,11 +445,6 @@ const attachedNames = new Map();
 function compose() {
   // Keep IDs whose source was deleted elsewhere. Only Remove detaches them.
 
-  const autoCloud = model === 'auto' && !state.inventory.models.length && state.prefs.cloud === 'ask'
-    ? state.inventory.cloud.find(cloudProvider) : null;
-  $('modelname').textContent = autoCloud ? 'Auto · ' + display(autoCloud) : display(model);
-  $('models').title = 'Choose a model · ' + $('modelname').textContent;
-  $('models').setAttribute('aria-label', 'Select model · ' + $('modelname').textContent);
   $('prompt').placeholder = promptHint();
   $('permission').innerHTML =
     state.prefs.cloud === 'off' ? icon('lock') + 'Local only' : icon('cloud') + 'Ask before cloud';
@@ -662,7 +663,17 @@ function liveChanges(updates, paint) {
       }
       continue;
     }
-    if (!update.answer || turn.answer === update.answer) continue;
+    if (!update.answer) continue;
+    // The last event can confirm the same text that was already on screen.
+    // Keep the provisional status visible until the process exits successfully.
+    if (update.cli_stage && (turn.cli_stage !== update.cli_stage || !turn.answer)) {
+      turn.cli_stage = update.cli_stage;
+      if (paint && view === 'chat') {
+        const badge = $('turn-' + id)?.querySelector('.tag.running');
+        if (badge) badge.textContent = statusText({...turn, answer: update.answer});
+      }
+    }
+    if (turn.answer === update.answer) continue;
     turn.answer = update.answer;
     if (!paint || view !== 'chat') continue;
     const output = $('response-' + id);

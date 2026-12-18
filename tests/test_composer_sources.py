@@ -88,9 +88,21 @@ const send = () => elements.send.disabled;
   assert.equal(check(7990, 'hi'), true, 'short Auto request must stay held');
   assert.match(elements.extras.innerHTML, /Waiting for the device to cool/);
   assert.equal(check(7999, 'hi'), false, 'long Auto request routes to cloud');
+  assert.equal(elements.modelname.textContent, 'Auto · OpenAI API');
+  elements.prompt.value = 'h';
+  run('updateComposer()');
+  assert.equal(elements.modelname.textContent, 'Auto');
+  elements.prompt.value = 'hi';
+  run('updateComposer()');
+  assert.equal(elements.modelname.textContent, 'Auto · OpenAI API');
   assert.doesNotMatch(elements.extras.innerHTML, /Waiting for the device/);
   // Astral characters count once, as in Python len().
   assert.equal(check(7998, '\u{1F600}\u{1F600}'), true);
+  assert.equal(elements.modelname.textContent, 'Auto');
+  run("state.prefs.cloud='off'");
+  assert.equal(check(9000,'hi'), true);
+  assert.equal(elements.modelname.textContent, 'Auto');
+  run("state.prefs.cloud='ask'");
   // Explicit cloud review is unaffected by the budget.
   run("model = 'openai'");
   assert.equal(check(10, 'hi'), false);
