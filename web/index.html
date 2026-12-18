@@ -120,6 +120,11 @@
         <div id="storage-warning" role="alert" hidden></div>
         <div id="network" role="status" hidden>Reconnecting to AI OS… <button data-act="reconnect">Retry</button></div>
         <div id="pane" class="scroll"></div>
+        <div class="thread-jump">
+          <button id="jump-latest" type="button" aria-controls="pane" hidden>
+            <span data-icon="arrow"></span>Jump to latest
+          </button>
+        </div>
         <section id="composer" hidden>
           <form id="ask">
             <div class="attachments" id="attached"></div>

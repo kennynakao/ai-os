@@ -181,9 +181,15 @@ function manageChat(id) {
   $('rename').select();
 }
 async function updateChat(id, change) {
-  await api('chat', { id, ...change });
-  close();
-  await refresh();
+  const version = dialogVersion;
+  try {
+    await api('chat', { id, ...change });
+    if (version === dialogVersion) close();
+    await refresh();
+  } catch (err) {
+    if (version !== dialogVersion) return toast(err.message || 'Could not update this chat.');
+    throw err;
+  }
 }
 const quickViews = [
   ['chat','Chat','chat'], ['library','Models & skills','library'], ['activity','Activity','pulse'],

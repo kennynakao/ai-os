@@ -274,9 +274,20 @@ function sizeWindow(wide) {
   $('expand').title = label + ' (Alt + Enter)';
 }
 sizeWindow(expanded);
+const nearLatest = pane => pane.scrollHeight - pane.clientHeight - pane.scrollTop < 65;
+function showJumpToLatest() {
+  $('jump-latest').hidden = view !== 'chat' || !chat || nearLatest($('pane'));
+}
+$('pane').addEventListener('scroll', showJumpToLatest, {passive: true});
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(showJumpToLatest).observe($('pane'));
+$('jump-latest').addEventListener('click', () => {
+  if (view !== 'chat' || !chat) return;
+  $('pane').scrollTop = $('pane').scrollHeight;
+  showJumpToLatest();
+  $('prompt').focus({preventScroll: true});
+});
 function toggleSize() {
-  const el = $('pane'),
-    bottom = el.scrollHeight - el.clientHeight - el.scrollTop < 65;
+  const el = $('pane'), bottom = nearLatest(el);
   sizeWindow(!expanded);
   try {
     localStorage.setItem('aios-window', expanded ? 'expanded' : 'compact');
@@ -474,6 +485,9 @@ function modelDownloads() {
       <p>These models may exceed the inference host’s available RAM. Even a sparse model needs room for its full weights. You can download one for later.</p>
       ${grid(others)}</details>` : '');
 }
+// Keep the custom model field through refreshes, even when an active download
+// temporarily replaces the form. New progress and Stop must still render.
+let customModelDraft = '';
 function library() {
   const inv = state.inventory,
     offline = !inv.online;
@@ -560,8 +574,7 @@ function environment() {
 }
 function render(force = false) {
   if (!state) return;
-  const el = $('pane'),
-    bottom = el.scrollHeight - el.clientHeight - el.scrollTop < 65;
+  const el = $('pane'), bottom = nearLatest(el);
   const home = view === 'chat' && !chat;
   document.querySelector('main').classList.toggle('home', home);
   $('composer').hidden = view !== 'chat';
@@ -585,7 +598,10 @@ function render(force = false) {
         $('pane').contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
     const openModels = document.querySelector('.other-models')?.open;
     const openHelp = document.querySelector('.resource-help')?.open;
-    if (view === 'library' && $('custom')?.querySelector('input').value && !force) return;
+    const custom = $('custom')?.querySelector('input');
+    if (custom) customModelDraft = custom.value;
+    const selection = custom && custom === document.activeElement
+      ? [custom.selectionStart, custom.selectionEnd, custom.selectionDirection] : null;
     pageKey = key;
     el.innerHTML =
       view === 'chat'
@@ -594,6 +610,16 @@ function render(force = false) {
           : transcript()
         : view === 'workflows' ? workflowScreen()
         : `<div class="page">${{ library, activity, data: mapView, settings, host: environment }[view]()}</div>`;
+    if (view === 'library') {
+      const input = $('custom')?.querySelector('input');
+      if (input) {
+        input.value = customModelDraft;
+        if (selection) {
+          input.focus({preventScroll:true});
+          input.setSelectionRange(...selection);
+        }
+      }
+    }
     if (view === 'settings') settingsRevision = state.prefs_revision;
     if (openModels && view === 'library' && document.querySelector('.other-models')) document.querySelector('.other-models').open = true;
     if (openHelp && view === 'settings') document.querySelector('.resource-help').open = true;
@@ -602,6 +628,7 @@ function render(force = false) {
   }
   animateRing();
   if (view === 'chat') compose();
+  showJumpToLatest();
   if (watch && $('modal').open) trace(watch);
 }
 let sequence = 0, importing = false, revision = '', lastSnapshot = 0;
@@ -644,7 +671,7 @@ function liveChanges(updates, paint) {
       continue;
     }
     const pane = $('pane');
-    const follow = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 65;
+    const follow = nearLatest(pane);
     output.className = 'answer';
     output.textContent = update.answer;
     if (follow) pane.scrollTop = pane.scrollHeight;
@@ -901,7 +928,7 @@ async function upload(list, use) {
   if (list.length + (use ? attached.length : 0) > 4) throw Error('Attach up to four files.');
   // A new draft can replace another in the same blank chat. Keep a
   // reference to the original list so a late upload cannot cross drafts.
-  const target = chat, sources = attached, ticket = navigation;
+  const target = chat, sources = attached, ticket = navigation, version = dialogVersion;
   importing = true;
   if (view === 'chat') updateComposer();
   try {
@@ -928,6 +955,9 @@ async function upload(list, use) {
       return;
     }
     if (use && view === 'chat' && current()) $('prompt').focus();
+  } catch (err) {
+    if (version !== dialogVersion) return toast(err.message || 'Could not import files.');
+    throw err;
   } finally {
     importing = false;
     if (view === 'chat') updateComposer();
@@ -950,7 +980,7 @@ async function attachImage(file, allowUnselected = false) {
     throw Error('Choose a local vision model, Claude Code CLI or Codex CLI for images.');
   if (!file.size || file.size > 4 * 1024 * 1024 || !['image/png', 'image/jpeg'].includes(file.type))
     throw Error('Choose a PNG or JPEG up to 4 MiB.');
-  const ticket = navigation, sources = attached, selected = model, prior = draftImage;
+  const ticket = navigation, sources = attached, selected = model, prior = draftImage, version = dialogVersion;
   importing = true;
   updateComposer();
   try {
@@ -965,6 +995,9 @@ async function attachImage(file, allowUnselected = false) {
       throw Error('Draft changed. Attach the image again.');
     draftImage = {name: file.name || 'Pasted image', data};
     saveDraft();
+  } catch (err) {
+    if (version !== dialogVersion) return toast(err.message || 'Could not attach the image.');
+    throw err;
   } finally {
     importing = false;
     if (view === 'chat') compose();
@@ -989,10 +1022,19 @@ function choose() {
   }
   chooseText();
 }
+function openFilePicker(id) {
+  // The native chooser can stay open while a sync replaces the active draft.
+  const picker = $(id), ticket = navigation, origin = chat, screen = view;
+  const sources = attached, prior = draftImage;
+  picker.matchesDraft = () => ticket === navigation && screen === view &&
+    (screen !== 'chat' || (origin === chat && sources === attached && prior === draftImage));
+  picker.oncancel = () => { delete picker.matchesDraft; };
+  picker.click();
+}
 function chooseText() {
   if (attached.length >= 4) return toast('Remove a file to attach another.');
   if (!state.files.some((f) => !attached.includes(f.id))) {
-    $('picker').click();
+    openFilePicker('picker');
     return;
   }
   modal(
@@ -1108,7 +1150,7 @@ async function action(a, id) {
   }
   if (a === 'pick-image') {
     close();
-    $('image-picker').click();
+    openFilePicker('image-picker');
     return;
   }
   if (a === 'detach-image') {
@@ -1118,7 +1160,7 @@ async function action(a, id) {
   }
   if (a === 'upload') {
     close();
-    $('picker').click();
+    openFilePicker('picker');
     return;
   }
   if (a === 'detach') {
@@ -1257,15 +1299,15 @@ document.addEventListener('submit', (ev) => {
 document.addEventListener('change', async (ev) => {
   try {
     const id = ev.target.id;
-    if (id === 'image-picker') {
-      const file = ev.target.files[0];
-      ev.target.value = '';
-      await attachImage(file, true);
-    }
-    if (id === 'picker') {
+    if (id === 'image-picker' || id === 'picker') {
       const files = Array.from(ev.target.files);
       ev.target.value = '';
-      await upload(files, view === 'chat');
+      const current = ev.target.matchesDraft;
+      delete ev.target.matchesDraft;
+      if (!files.length) return;
+      if (!current?.() || locked || importing) return toast('Draft changed. Choose the file again.');
+      if (id === 'image-picker') await attachImage(files[0], true);
+      else await upload(files, view === 'chat');
     }
     if (id === 'cloud' || id === 'stream' || id === 'compute') {
       // Patch only the changed control, against the revision these controls show.

@@ -709,6 +709,34 @@ header .separator {
   padding: 0 28px;
   min-height: 0;
 }
+.thread-jump {
+  position: relative;
+  flex: none;
+  height: 0;
+  align-self: center;
+}
+#jump-latest {
+  position: absolute;
+  bottom: 6px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 6px 13px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  background: #333;
+  border: 1px solid #595959;
+  border-radius: 20px;
+  box-shadow: 0 3px 12px #0005;
+}
+#jump-latest:hover {
+  background: #434343;
+}
+#jump-latest .svg {
+  transform: rotate(180deg);
+  width: 16px;
+  height: 16px;
+}
 .home {
   overflow-y: auto;
 }

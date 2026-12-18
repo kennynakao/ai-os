@@ -86,7 +86,7 @@ async function skillRequest(operation, body) {
   try {
     const result = await api('skills/' + operation, body);
     if (operation === 'install' || operation === 'remove') {
-      if (operation === 'remove' && harness === result.id) { harness = 'direct'; saveDraft(); }
+      // Preserve each draft's selection. Missing skills block sending until replaced.
       await refresh(true);
       if (!current()) return;
       if (operation === 'remove') return skillList();

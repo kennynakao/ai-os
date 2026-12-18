@@ -107,7 +107,8 @@ function draftActions(key) {
   const files = currentSources();
   if (files.length !== attached.length) return toast('Remove missing files before using Quick actions.');
   if (ops.has(chat)) return toast('Check the pending message before editing your draft.');
-  showActions(files, $('prompt').value, key, false);
+  const origin = chat, sources = attached;
+  showActions(files, $('prompt').value, key, false, () => chat === origin && attached === sources);
 }
 function fileActions(id) {
   const file = state.files.find(f => f.id === id);
@@ -144,7 +145,7 @@ function draftPlan(key, files, source, instruction) {
 }
 
 
-function showActions(files, text, preferred, newChat) {
+function showActions(files, text, preferred, newChat, sameDraft = () => true) {
   const choices = recipeOrder(files, text);
   const canChat = state.inventory.models.length || (state.prefs.cloud === 'ask' && state.inventory.cloud.length);
   const searchOnly = !canChat && files.length;
@@ -214,6 +215,11 @@ function showActions(files, text, preferred, newChat) {
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     if (locked || importing || submit.disabled) return;
+    // Sync can rescue a deleted chat's draft while the form is still open.
+    if (!sameDraft()) {
+      note.textContent = 'The draft changed. Reopen Quick actions from the intended chat.';
+      return;
+    }
     const draft = plan();
     if (draft.existing.some(id => !state.files.some(f => f.id === id))) {
       note.textContent = 'A source has been removed. Reopen Quick actions.';
@@ -246,6 +252,12 @@ function showActions(files, text, preferred, newChat) {
         }
         draft.imports = [];
         imported = true;
+        if (!sameDraft() || !$('modal').open || $('action-form') !== form) {
+          const warning = 'Files saved to Data map. The draft changed, so nothing was attached.';
+          if ($('modal').open && $('action-form') === form) note.textContent = warning;
+          else toast(warning);
+          return;
+        }
         draft.existing.push(...result.ids.filter(id => !draft.existing.includes(id)));
       }
       document.removeEventListener('click', holdBackdrop, true);

@@ -47,6 +47,9 @@ class ChatUsability(unittest.TestCase):
     def test_text_paste_and_mixed_file_drops_do_not_stage_images(self):
         self.check("mixed")
 
+    def test_reading_history_while_reply_streams_and_jumping_to_latest(self):
+        self.check("jump")
+
 
 CASES = r"""
 const providers = ['claude-cli', 'codex-cli', 'openai'];
@@ -68,6 +71,26 @@ function reader() {
   };
 }
 const cases = {
+  async jump() {
+    run("chat='" + A + "';");
+    await syncNow(config(), [{...turnA, model:'codex-cli', status:'running'}]);
+    const pane = elements.pane, jump = elements['jump-latest'];
+    assert.ok(jump.hidden);
+    type('Keep my draft');
+    Object.assign(pane, {scrollHeight: 2000, clientHeight: 510, scrollTop: 300});
+    pane.listeners.scroll[0]();
+    assert.ok(!jump.hidden);
+    run("liveChanges({[turns[0].id]: {answer:'More text'}}, true)");
+    assert.equal(pane.scrollTop, 300);
+    jump.listeners.click[0]();
+    assert.equal(pane.scrollTop, 2000);
+    assert.ok(jump.hidden);
+    assert.equal(elements.prompt.value, 'Keep my draft');
+    pane.scrollTop = 0;
+    run("view='activity'");
+    pane.listeners.scroll[0]();
+    assert.ok(jump.hidden);
+  },
   async late() {
     const model = 'codex-cli';
     await syncNow({...config(),reviews:[{id:R,chat:A,model}]},[]);
