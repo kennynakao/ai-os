@@ -380,7 +380,7 @@ class _Preview:
         self.ended = False
 
     def __call__(self, line):
-        if self.ended or not line.strip():
+        if not line.strip():
             return
         try:
             event = json.loads(line)
@@ -393,7 +393,6 @@ class _Preview:
         kind = event.get("type")
         if not self.claude:
             text = self.turn.accept(event)
-            self.ended = self.turn.completed
             if kind == "turn.started":
                 self.update("waiting")
             if text is not None:
@@ -402,6 +401,10 @@ class _Preview:
 
         if event.get("parent_tool_use_id") is not None:
             return
+        if self.ended:
+            # Match _claude_result immediately. A top-level record after the
+            # result invalidates this turn even if the CLI never exits.
+            raise CliError("Claude returned an unexpected event.")
         if kind == "result":
             self.ended = True
             self.update("finishing", _claude_text(event), True)

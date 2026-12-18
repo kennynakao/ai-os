@@ -108,6 +108,23 @@ class PreviewTests(unittest.TestCase):
                      folder, {}, cancel, timeout=2, on_line=stop)
         self.assertEqual(seen, [b"first"])
 
+    def test_trailing_error_after_success_stops_a_lingering_cli(self):
+        for provider, success in (
+            ("codex-cli", b'{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
+                          b'{"type":"turn.completed"}'),
+            ("claude-cli", b'{"type":"result","subtype":"success","result":"ok"}'),
+        ):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as folder:
+                raw = success + b'\n\n{"type":"error","message":"secret"}\n'
+                child = f"import os,time; os.write(1,{raw!r}); time.sleep(5)"
+                seen = []
+                preview = cli._Preview(provider, lambda *event: seen.append(event))
+                with self.assertRaisesRegex(cli.CliError, "unexpected event") as failure:
+                    cli._run([sys.executable, "-B", "-I", "-c", child], folder, {},
+                             threading.Event(), timeout=1.5, on_line=preview)
+                self.assertNotIn("secret", str(failure.exception))
+                self.assertEqual(seen, [("finishing", "ok", True)])
+
     def test_codex_never_concatenates_messages_or_displays_internal_items(self):
         visible = []
         preview = cli._Preview("codex-cli", lambda *event: visible.append(event))
@@ -118,7 +135,8 @@ class PreviewTests(unittest.TestCase):
         preview(b'{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"final"}}')
         self.assertEqual(visible, [("finishing", "final", True)])
         preview(b'{"type":"turn.completed"}')
-        preview(b'{"type":"item.completed","item":{"type":"agent_message","text":"ignore"}}')
+        with self.assertRaisesRegex(cli.CliError, "unexpected event"):
+            preview(b'{"type":"item.completed","item":{"type":"agent_message","text":"ignore"}}')
         self.assertTrue(all(event[1] == "final" for event in visible))
 
     def test_claude_stream_only_accepts_top_level_text(self):
