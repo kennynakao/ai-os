@@ -37,6 +37,9 @@ class CloudCliClientTests(unittest.TestCase):
     def test_cli_selection_survives_refresh_without_rerouting_a_draft(self):
         self.check("refresh")
 
+    def test_keyboard_picker_respects_image_compatibility_and_cloud_access(self):
+        self.check("palette")
+
     def test_review_distinguishes_accounts_and_rejects_stale_approval(self):
         self.check("review")
 
@@ -52,6 +55,34 @@ const config = (cloud=providers, prefs='ask', reviews=[]) => base({
   cloud_models: Object.fromEntries(providers.map(id => [id, '<' + id + '>'])),
 });
 const cases = {
+  async palette() {
+    ctx.findContent = () => {};
+    const setup = config();
+    setup.inventory.models = [{name:'local-text'}, {name:'local-vision', capabilities:['vision','completion']}];
+    await syncNow(setup, []);
+    const list = query => {
+      run('quickResults(' + JSON.stringify(query) + ')');
+      return elements.results.innerHTML;
+    };
+    type('Unsent question');
+    assert.match(list('codex'), /Cloud · asks before sending.*Codex CLI/s);
+    assert.match(list('sign-in'), /Settings/);
+    assert.match(list('openai'), /OpenAI API/);
+    run("draftImage={name:'sample.png',data:'data:image/png;base64,YWI='}");
+    const options = list('');
+    assert.doesNotMatch(options, /OpenAI API|Claude API|local-text/);
+    assert.match(options, /local-vision/);
+    assert.match(options, /Claude Code CLI/);
+    await run("action('use','codex-cli')");
+    assert.equal(run('model'),'codex-cli');
+    assert.equal(elements.prompt.value, 'Unsent question');
+    assert.equal(run('draftImage.name'), 'sample.png');
+    await syncNow(config(providers,'off'), []);
+    assert.doesNotMatch(list('codex'), /Codex CLI/);
+    await run("action('use','codex-cli')");
+    assert.equal(run('model'),'auto');
+    assert.equal(pending.filter(r=>!r.done).length, 0);
+  },
   async quick() {
     const model = 'codex-cli', reviews = [{id:R, chat:A, model, title:'Q'}];
     for (const checked of [true, false]) {

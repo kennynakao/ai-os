@@ -205,6 +205,9 @@ function quickSearch() {
   $('query').focus();
 }
 function quickResults(query) {
+  const local = state.inventory.models.filter(m => !draftImage || localVision(m));
+  const cloud = state.inventory.cloud.filter(id => cloudProvider(id) && cloudAvailable(id) &&
+    (!draftImage || cliProviders.includes(id)));
   const groups = [
     ['Actions', [['new','','New chat','plus'],
       ['open-agent','','File actions','folder','agent copy move rename verify'],
@@ -212,10 +215,13 @@ function quickResults(query) {
       ['wf-draft','','Describe a workflow','magic','hooks automate desktop browser open apps'],
       ['skill-add','','Install a skill from GitHub','plus'], ['models','','Choose a model','layers'], ['harnesses','','Choose a skill or mode','harness','harness direct'],
       ['monitor','','Device Monitor','gauge','speed tokens tps thermal temperature memory ram performance display']]],
-    ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph])],
+    ['Go to', quickViews.map(([id, label, glyph]) => ['tab',id,label,glyph,
+      id === 'settings' ? 'cloud settings sign in sign-in accounts API keys' : ''])],
     ['Chats', conversations().map(({id,title,pinned}) => ['chat',id,title,pinned ? 'pin':'chat'])],
     ['Files', state.files.map(({id,name}) => ['file',id,name,'file'])],
-    ['Installed models', state.inventory.models.map(({name}) => ['use',name,name,'layers'])],
+    ['Installed models', local.map(({name}) => ['use',name,name,'layers'])],
+    ['Cloud · asks before sending', cloud.map(id =>
+      ['use',id,display(id),cliProviders.includes(id) ? 'code' : 'cloud',id])],
     ['Skills & modes', harnesses().map((h) => ['use-harness',h.id,h.name,'harness',h.skills.join(' ')])],
   ];
   const found = groups.map(([group,items]) => {
