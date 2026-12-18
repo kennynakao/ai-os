@@ -132,6 +132,8 @@ def _run(args, folder, env, cancel, data=b"", timeout=TIMEOUT, status=False, on_
                                             raise InterruptedError()
                                         on_line(bytes(output[line_start:end]))
                                         offset = line_start = end + 1
+                                    if isinstance(on_line, _Preview) and offset < len(output):
+                                        on_line.check_tail(output, line_start, offset)
                                 continue
                             if on_line and pipe is child.stdout and line_start < len(output):
                                 # EOF completes the last record even without a newline.
@@ -178,8 +180,13 @@ def _account(provider, binary, folder, env, cancel):
                     and status.get("authMethod") == "claude.ai"
                     and status.get("apiProvider", "firstParty") == "firstParty"):
                 return
-        elif any(line.strip() == b"Logged in using ChatGPT" for line in (out + b"\n" + err).splitlines()):
-            return
+        else:
+            # Status may appear on either pipe alongside startup warnings.
+            # A conflicting login report must never authorize a request.
+            reports = {line.strip() for line in (out + b"\n" + err).splitlines()
+                       if re.search(rb"\b(?:(?:logged|signed)[\s-]+(?:in|out)|api[\s_-]*key)\b", line, re.I)}
+            if reports == {b"Logged in using ChatGPT"}:
+                return
     login = "claude auth login" if claude else "codex login"
     raise CliError("Sign in with your subscription on the AI OS host using " + login + ".")
 
@@ -330,6 +337,12 @@ def _request(provider, model, message, image, folder):
     return args, (json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _claude_error_event(event):
+    return (event.get("type") == "error" or
+            (event.get("type") == "stream_event" and isinstance(event.get("event"), dict)
+             and event["event"].get("type") == "error"))
+
+
 def _claude_result(raw):
     result = None
     for line in raw.splitlines():
@@ -340,7 +353,7 @@ def _claude_result(raw):
             raise CliError("Claude returned an unexpected event.")
         if event.get("parent_tool_use_id") is not None:
             continue
-        if result is not None or event.get("type") == "error":
+        if result is not None or _claude_error_event(event):
             raise CliError("Claude returned an unexpected event.")
         if event.get("type") == "result":
             result = line
@@ -379,6 +392,26 @@ class _Preview:
         self.turn = None if self.claude else _CodexTurn()
         self.ended = False
 
+    def check_tail(self, output, start, offset):
+        # A failed CLI can leave stdout open without a final newline. Codex
+        # allows only whitespace after completion. Claude can still emit child
+        # records, so wait for a complete object before rejecting a parent.
+        if not self.claude:
+            if self.turn.completed and output[offset:].strip():
+                raise CliError("Codex returned an unexpected event.")
+            return
+        # Never repeatedly parse a growing large record. Longer lines still
+        # receive full validation at newline or EOF.
+        if len(output) - start > 16384 or not output[offset:].rstrip().endswith(b"}"):
+            return
+        try:
+            event = json.loads(output[start:])
+        except (ValueError, RecursionError):
+            return  # A split JSON or UTF-8 sequence may be incomplete.
+        if (isinstance(event, dict) and event.get("parent_tool_use_id") is None
+                and (self.ended or _claude_error_event(event))):
+            raise CliError("Claude returned an unexpected event.")
+
     def __call__(self, line):
         if not line.strip():
             return
@@ -401,15 +434,13 @@ class _Preview:
 
         if event.get("parent_tool_use_id") is not None:
             return
-        if self.ended:
+        if self.ended or _claude_error_event(event):
             # Match _claude_result immediately. A top-level record after the
             # result invalidates this turn even if the CLI never exits.
             raise CliError("Claude returned an unexpected event.")
         if kind == "result":
             self.ended = True
             self.update("finishing", _claude_text(event), True)
-        elif kind == "error":
-            raise CliError("Claude returned an unexpected event.")
         elif kind == "system" and event.get("subtype") == "init":
             self.update("waiting")
         elif kind == "stream_event" and isinstance(event.get("event"), dict):

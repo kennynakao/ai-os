@@ -13,6 +13,53 @@ from system.engine import Engine
 
 
 class PreviewTests(unittest.TestCase):
+    def test_codex_conflicting_login_blocks_request_on_either_pipe(self):
+        signed_in = b" \tLogged in using ChatGPT \r\n"
+        with patch.object(cli, "identity", return_value=("/stub",)), patch.object(cli, "_run") as run:
+            for other in (b"Logged in using an API key - secret", b"Not logged in",
+                          b"Signed in with API_KEY", b"Logged out", b"API-key: secret"):
+                for out, err in ((signed_in, other), (other, signed_in), (signed_in + other, b"")):
+                    with self.subTest(out=out, err=err):
+                        run.reset_mock()
+                        run.return_value = (0, out, err)
+                        with self.assertRaisesRegex(cli.CliError, "codex login") as failure:
+                            cli.generate("codex-cli", "private", threading.Event(), cli.DEFAULT_MODEL)
+                        self.assertNotIn("secret", str(failure.exception))
+                        run.assert_called_once()
+                        self.assertEqual(run.call_args.args[0], ["/stub", "login", "status"])
+            run.return_value = (0, b"Warning: unrelated\n", signed_in)
+            cli._account("codex-cli", "/stub", ".", {}, threading.Event())
+            run.return_value = (0, signed_in, signed_in)
+            cli._account("codex-cli", "/stub", ".", {}, threading.Event())
+
+    def test_large_claude_tail_is_only_decoded_at_record_boundary(self):
+        preview = cli._Preview("claude-cli", self.fail)
+        raw = b'{"type":"system","text":"' + b"x" * 65536 + b'"}'
+        with patch.object(cli.json, "loads", wraps=json.loads) as loads:
+            preview.check_tail(raw, 0, 65536)
+            loads.assert_not_called()
+            preview(raw)
+            loads.assert_called_once()
+
+    def test_claude_stream_error_rejects_later_success_but_child_errors_do_not(self):
+        top = b'{"type":"result","subtype":"success","result":"ok"}'
+        error = dict(type="stream_event", event=dict(type="error", error=dict(message="secret")))
+        for parent in (None, "child"):
+            raw = json.dumps(dict(error, parent_tool_use_id=parent)).encode()
+            seen = []
+            preview = cli._Preview("claude-cli", lambda *event: seen.append(event))
+            if parent is None:
+                with self.assertRaisesRegex(cli.CliError, "unexpected event"):
+                    preview(raw)
+                with self.assertRaisesRegex(cli.CliError, "unexpected event"):
+                    cli._claude_result(raw + b"\n" + top)
+                self.assertEqual(seen, [])
+            else:
+                for line in (raw, top, raw):
+                    preview(line)
+                self.assertEqual(seen, [("finishing", "ok", True)])
+                self.assertEqual(cli._claude_result(b"\n".join((raw, top, raw))), top)
+
     def test_second_start_cannot_complete_an_abandoned_message(self):
         start = b'{"type":"turn.started"}'
         answered = b'{"type":"item.completed","item":{"type":"agent_message","text":"abandoned"}}'
@@ -114,15 +161,36 @@ class PreviewTests(unittest.TestCase):
                           b'{"type":"turn.completed"}'),
             ("claude-cli", b'{"type":"result","subtype":"success","result":"ok"}'),
         ):
+            for ending in (b"\n", b" \t"):
+                with self.subTest(provider=provider, ending=ending), tempfile.TemporaryDirectory() as folder:
+                    raw = success + b'\n\n{"type":"error","message":"secret"}' + ending
+                    child = f"import os,time; os.write(1,{raw!r}); time.sleep(5)"
+                    seen = []
+                    preview = cli._Preview(provider, lambda *event: seen.append(event))
+                    with self.assertRaisesRegex(cli.CliError, "unexpected event") as failure:
+                        cli._run([sys.executable, "-B", "-I", "-c", child], folder, {},
+                                 threading.Event(), timeout=1.5, on_line=preview)
+                    self.assertNotIn("secret", str(failure.exception))
+                    self.assertEqual(seen, [("finishing", "ok", True)])
+
+    def test_unterminated_tail_accepts_whitespace_and_split_claude_child(self):
+        for provider, success, tail in (
+            ("codex-cli", b'{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
+                          b'{"type":"turn.completed"}', b" \t"),
+            ("claude-cli", b'{"type":"result","subtype":"success","result":"ok"}',
+             b'{"type":"stream_event","event":{"type":"error"},"parent_tool_use_id":"child"}'),
+        ):
             with self.subTest(provider=provider), tempfile.TemporaryDirectory() as folder:
-                raw = success + b'\n\n{"type":"error","message":"secret"}\n'
-                child = f"import os,time; os.write(1,{raw!r}); time.sleep(5)"
+                split = tail.find(b"}") + 1
+                first = success + b"\n" + tail[:split]
+                child = (f"import os,time; os.write(1,{first!r}); time.sleep(.05);"
+                         f"os.write(1,{tail[split:]!r})")
                 seen = []
                 preview = cli._Preview(provider, lambda *event: seen.append(event))
-                with self.assertRaisesRegex(cli.CliError, "unexpected event") as failure:
-                    cli._run([sys.executable, "-B", "-I", "-c", child], folder, {},
-                             threading.Event(), timeout=1.5, on_line=preview)
-                self.assertNotIn("secret", str(failure.exception))
+                code, raw, _ = cli._run([sys.executable, "-B", "-I", "-c", child], folder, {},
+                                        threading.Event(), timeout=2, on_line=preview)
+                self.assertEqual(code, 0)
+                self.assertEqual(raw, success + b"\n" + tail)
                 self.assertEqual(seen, [("finishing", "ok", True)])
 
     def test_codex_never_concatenates_messages_or_displays_internal_items(self):
